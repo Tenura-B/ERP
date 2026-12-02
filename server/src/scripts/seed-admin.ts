@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import * as argon2 from 'argon2';
 import { z } from 'zod';
+import { withDefaultTimeouts } from '../database/prisma.service.js';
 import { PrismaClient } from '../generated/prisma/client.js';
 import { ADMIN_ROLE_NAME } from '../modules/auth/permissions.js';
 
@@ -29,21 +30,9 @@ async function main() {
   }
 
   const parsed = adminInputSchema.safeParse({
-    name:
-      readFlag('--name') ??
-      process.env.ADMIN_NAME ??
-      process.env.INITIAL_ADMIN_NAME ??
-      'System Administrator',
-    email:
-      readFlag('--email') ??
-      process.env.ADMIN_EMAIL ??
-      process.env.INITIAL_ADMIN_EMAIL ??
-      '',
-    password:
-      readFlag('--password') ??
-      process.env.ADMIN_PASSWORD ??
-      process.env.INITIAL_ADMIN_PASSWORD ??
-      '',
+    name: readFlag('--name') ?? process.env.ADMIN_NAME ?? 'System Administrator',
+    email: readFlag('--email') ?? process.env.ADMIN_EMAIL ?? '',
+    password: readFlag('--password') ?? process.env.ADMIN_PASSWORD ?? '',
   });
 
   if (!parsed.success) {
@@ -60,7 +49,7 @@ async function main() {
   });
 
   const prisma = new PrismaClient({
-    adapter: new PrismaMariaDb(databaseUrl),
+    adapter: new PrismaMariaDb(withDefaultTimeouts(databaseUrl, 5000)),
   });
 
   try {
@@ -76,13 +65,24 @@ async function main() {
 
     if (activeAdmins > 0 && !resetPassword) {
       console.log(
-        'An active Administrator account already exists. Pass --reset-password to update credentials.',
+        'An active Administrator account already exists. Pass --reset-password to replace an existing admin password.',
       );
       return;
     }
 
     await prisma.$transaction(async (tx) => {
       await tx.systemUser.deleteMany({ where: { passwordHash: null } });
+
+      const existingTarget = await tx.systemUser.findUnique({
+        where: { email },
+      });
+
+      if (activeAdmins > 0 && !existingTarget) {
+        throw new Error(
+          `No Administrator account found with email ${email}. Specify the existing admin's email with --reset-password.`,
+        );
+      }
+
       await tx.systemUser.upsert({
         where: { email },
         update: {

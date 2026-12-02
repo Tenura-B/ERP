@@ -9,7 +9,10 @@ import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import type { EnvConfig } from '../config/env.config.js';
 import { PrismaClient } from '../generated/prisma/client.js';
 
-function withDefaultTimeouts(databaseUrl: string, timeoutMs: number): string {
+export function withDefaultTimeouts(
+  databaseUrl: string,
+  timeoutMs: number,
+): string {
   const url = new URL(databaseUrl);
   const timeout = String(timeoutMs);
   if (!url.searchParams.has('connectTimeout')) {

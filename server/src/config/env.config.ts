@@ -41,9 +41,6 @@ export const envSchema = z
       .default('false')
       .transform((v) => v === 'true'),
     DEV_TEST_PASSWORD: z.string().trim().min(8).default('DevPass123!'),
-    INITIAL_ADMIN_NAME: z.string().trim().optional(),
-    INITIAL_ADMIN_EMAIL: z.string().trim().email().optional(),
-    INITIAL_ADMIN_PASSWORD: z.string().min(8).optional(),
   })
   .superRefine((val, ctx) => {
     if (val.NODE_ENV !== 'production') return;

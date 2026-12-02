@@ -3,8 +3,6 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
-  Logger,
-  type OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -41,74 +39,12 @@ interface RefreshTokenPayload {
 }
 
 @Injectable()
-export class AuthService implements OnModuleInit {
-  private readonly logger = new Logger(AuthService.name);
-
+export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService<EnvConfig, true>,
   ) {}
-
-  async onModuleInit() {
-    await this.bootstrapInitialAdminFromEnv();
-  }
-
-  private async bootstrapInitialAdminFromEnv() {
-    const rawEmail = this.configService.get('INITIAL_ADMIN_EMAIL', {
-      infer: true,
-    });
-    const rawPassword = this.configService.get('INITIAL_ADMIN_PASSWORD', {
-      infer: true,
-    });
-    if (!rawEmail || !rawPassword) return;
-
-    const existingAdmins = await this.prisma.systemUser.count({
-      where: {
-        role: ADMIN_ROLE_NAME,
-        status: 'Active',
-        passwordHash: { not: null },
-      },
-    });
-    if (existingAdmins > 0) return;
-
-    const email = rawEmail.toLowerCase();
-    const name =
-      this.configService.get('INITIAL_ADMIN_NAME', { infer: true }) ||
-      'System Administrator';
-    const passwordHash = await argon2.hash(rawPassword, {
-      type: argon2.argon2id,
-    });
-
-    await this.prisma.$transaction(async (tx) => {
-      await tx.systemUser.deleteMany({ where: { passwordHash: null } });
-      await tx.systemUser.upsert({
-        where: { email },
-        update: {
-          name,
-          role: ADMIN_ROLE_NAME,
-          status: 'Active',
-          passwordHash,
-          permissionsJson: JSON.stringify(['*']),
-          mustChangePassword: false,
-          failedLoginAttempts: 0,
-          lockedUntil: null,
-        },
-        create: {
-          name,
-          email,
-          role: ADMIN_ROLE_NAME,
-          status: 'Active',
-          passwordHash,
-          lastLogin: 'Initial admin setup',
-          permissionsJson: JSON.stringify(['*']),
-          mustChangePassword: false,
-        },
-      });
-    });
-
-    this.logger.log(`Bootstrapped initial Administrator account (${email}).`);
-  }
 
   async getSetupStatus() {
     const activeAdmins = await this.prisma.systemUser.count({
