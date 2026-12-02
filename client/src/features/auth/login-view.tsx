@@ -9,19 +9,6 @@ import { AuthLayout } from "./auth-layout";
 
 const DEV_ROLE_ACCOUNTS = [
   { label: "Dev Admin", role: "Admin", email: "dev-admin@drinkflow.local" },
-  { label: "Manager", role: "Manager", email: "dev-manager@drinkflow.local" },
-  { label: "Sales", role: "Sales Staff", email: "dev-sales@drinkflow.local" },
-  {
-    label: "Warehouse",
-    role: "Warehouse Staff",
-    email: "dev-warehouse@drinkflow.local",
-  },
-  {
-    label: "Accountant",
-    role: "Accountant",
-    email: "dev-accountant@drinkflow.local",
-  },
-  { label: "Driver", role: "Driver", email: "dev-driver@drinkflow.local" },
 ] as const;
 
 function safeRedirectTarget(rawNext: string | null): string {

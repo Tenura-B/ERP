@@ -100,10 +100,14 @@ export class PosService {
       );
 
       const custDefaultDisc = toNumber(customer.customDiscountPct);
-      const maxDiscountPct =
-        actor.role === 'Admin' || actor.role === 'Manager'
-          ? 50
-          : Math.max(custDefaultDisc, 15);
+      const perms = actor.permissions ?? [];
+      const allowHighDiscount =
+        actor.role === 'Admin' ||
+        perms.includes('*') ||
+        perms.includes('orders:high_discount');
+      const maxDiscountPct = allowHighDiscount
+        ? 50
+        : Math.max(custDefaultDisc, 15);
 
       let subtotal = 0;
       let discountAmount = 0;

@@ -60,6 +60,15 @@ model RefreshSession {
   @@index([userId])
 }
 
+model Role {
+  id              String   @id @default(cuid())
+  name            String   @unique
+  description     String?
+  permissionsJson String   @db.Text
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+}
+
 model UserInvite {
   id          String    @id @default(cuid())
   email       String

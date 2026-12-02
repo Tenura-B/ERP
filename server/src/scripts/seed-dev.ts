@@ -3,19 +3,10 @@ import { PrismaMariaDb } from '@prisma/adapter-mariadb';
 import * as argon2 from 'argon2';
 import { PrismaClient } from '../generated/prisma/client.js';
 import { addDaysIso, nowTimestamp, todayIso } from '../common/erp-helpers.js';
-import { getPermissionsForRole, type ErpRole } from '../modules/auth/permissions.js';
+import { ADMIN_ROLE_NAME } from '../modules/auth/permissions.js';
 
-const DEV_ACCOUNTS: { name: string; email: string; role: ErpRole }[] = [
-  { name: 'Dev Admin', email: 'dev-admin@drinkflow.local', role: 'Admin' },
-  { name: 'Dev Manager', email: 'dev-manager@drinkflow.local', role: 'Manager' },
-  { name: 'Dev Sales Rep', email: 'dev-sales@drinkflow.local', role: 'Sales Staff' },
-  {
-    name: 'Dev Warehouse Lead',
-    email: 'dev-warehouse@drinkflow.local',
-    role: 'Warehouse Staff',
-  },
-  { name: 'Dev Accountant', email: 'dev-accountant@drinkflow.local', role: 'Accountant' },
-  { name: 'Dev Route Driver', email: 'dev-driver@drinkflow.local', role: 'Driver' },
+const DEV_ACCOUNTS: { name: string; email: string; role: string }[] = [
+  { name: 'Dev Admin', email: 'dev-admin@drinkflow.local', role: ADMIN_ROLE_NAME },
 ];
 
 const DEV_PRODUCTS = [
@@ -201,9 +192,9 @@ async function main() {
       },
     });
 
-    // 2. Upsert 6 dev role users without touching existing production users
+    // 2. Upsert Dev Admin user without touching existing users
     for (const acc of DEV_ACCOUNTS) {
-      const permissionsJson = JSON.stringify(getPermissionsForRole(acc.role));
+      const permissionsJson = JSON.stringify(['*']);
       await prisma.systemUser.upsert({
         where: { email: acc.email },
         update: {

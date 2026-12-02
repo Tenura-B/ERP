@@ -361,13 +361,16 @@ export interface ExpenseRecord {
   paymentMethod: PaymentMethod;
 }
 
-export type UserRole =
-  | "Admin"
-  | "Manager"
-  | "Sales Staff"
-  | "Warehouse Staff"
-  | "Accountant"
-  | "Driver";
+export type UserRole = string;
+
+export interface ErpRoleDefinition {
+  id: string;
+  name: string;
+  description: string;
+  permissions: string[];
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface SystemUser {
   id: string;
@@ -436,6 +439,7 @@ export interface ErpState {
   returns: ReturnRecord[];
   expenses: ExpenseRecord[];
   users: SystemUser[];
+  roles: ErpRoleDefinition[];
   invites: UserInvite[];
   activityLogs: ActivityLog[];
   settings: SystemSettings;

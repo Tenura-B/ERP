@@ -25,6 +25,7 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
       prisma.refreshSession.deleteMany(),
       prisma.userInvite.deleteMany(),
       prisma.systemUser.deleteMany(),
+      prisma.role.deleteMany(),
       prisma.activityLog.deleteMany(),
       prisma.documentSequence.deleteMany(),
     ]);
@@ -62,6 +63,7 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
       prisma.refreshSession.deleteMany(),
       prisma.userInvite.deleteMany(),
       prisma.systemUser.deleteMany(),
+      prisma.role.deleteMany(),
       prisma.activityLog.deleteMany(),
       prisma.documentSequence.deleteMany(),
     ]);

@@ -9,6 +9,7 @@ export const ALL_PERMISSIONS = [
   'purchases:write',
   'orders:read',
   'orders:write',
+  'orders:high_discount',
   'customers:read',
   'customers:write',
   'invoices:read',
@@ -31,102 +32,46 @@ export const ALL_PERMISSIONS = [
 
 export type Permission = (typeof ALL_PERMISSIONS)[number] | '*';
 
-export type ErpRole =
-  | 'Admin'
-  | 'Manager'
-  | 'Sales Staff'
-  | 'Warehouse Staff'
-  | 'Accountant'
-  | 'Driver';
+export const ADMIN_ROLE_NAME = 'Admin';
 
-export const ROLE_PERMISSION_MAP: Record<ErpRole, Permission[]> = {
-  Admin: ['*'],
-  Manager: [
-    'dashboard:view',
-    'pos:access',
-    'products:read',
-    'products:write',
-    'inventory:read',
-    'inventory:write',
-    'purchases:read',
-    'purchases:write',
-    'orders:read',
-    'orders:write',
-    'customers:read',
-    'customers:write',
-    'invoices:read',
-    'invoices:write',
-    'payments:read',
-    'payments:write',
-    'deliveries:read',
-    'deliveries:write',
-    'vehicles:read',
-    'vehicles:write',
-    'returns:read',
-    'returns:write',
-    'expenses:read',
-    'expenses:write',
-    'accounting:read',
-    'reports:read',
-  ],
-  'Sales Staff': [
-    'dashboard:view',
-    'pos:access',
-    'products:read',
-    'inventory:read',
-    'orders:read',
-    'orders:write',
-    'customers:read',
-    'customers:write',
-    'invoices:read',
-    'invoices:write',
-    'payments:read',
-    'payments:write',
-    'deliveries:read',
-    'returns:read',
-    'returns:write',
-  ],
-  'Warehouse Staff': [
-    'dashboard:view',
-    'pos:access',
-    'products:read',
-    'inventory:read',
-    'inventory:write',
-    'purchases:read',
-    'purchases:write',
-    'orders:read',
-    'deliveries:read',
-    'deliveries:write',
-    'vehicles:read',
-    'returns:read',
-    'returns:write',
-  ],
-  Accountant: [
-    'dashboard:view',
-    'products:read',
-    'purchases:read',
-    'customers:read',
-    'orders:read',
-    'invoices:read',
-    'invoices:write',
-    'payments:read',
-    'payments:write',
-    'expenses:read',
-    'expenses:write',
-    'accounting:read',
-    'reports:read',
-  ],
-  Driver: [
-    'dashboard:view',
-    'deliveries:read',
-    'deliveries:write',
-    'vehicles:read',
-    'orders:read',
-  ],
-};
+const VALID_PERMISSION_SET = new Set<string>(ALL_PERMISSIONS);
 
-export function getPermissionsForRole(role: string): Permission[] {
-  return ROLE_PERMISSION_MAP[role as ErpRole] ?? ['dashboard:view'];
+export function normalizePermissions(perms: readonly string[]): Permission[] {
+  const unique = new Set<Permission>();
+  for (const perm of perms) {
+    if (perm === '*') {
+      return ['*'];
+    }
+    if (VALID_PERMISSION_SET.has(perm)) {
+      unique.add(perm as Permission);
+    }
+  }
+  return Array.from(unique);
+}
+
+export function parsePermissionsJson(
+  raw: string | null | undefined,
+): Permission[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return normalizePermissions(
+      parsed.filter((item): item is string => typeof item === 'string'),
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function resolvePermissionsForUser(user: {
+  role: string;
+  permissionsJson?: string | null;
+}): Permission[] {
+  if (user.role === ADMIN_ROLE_NAME) {
+    return ['*'];
+  }
+  return parsePermissionsJson(user.permissionsJson);
 }
 
 export function hasRequiredPermissions(

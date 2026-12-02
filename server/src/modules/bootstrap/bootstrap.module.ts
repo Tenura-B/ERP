@@ -10,7 +10,10 @@ import {
   RequirePermissions,
   type AuthenticatedUser,
 } from '../auth/auth.decorators.js';
-import { getPermissionsForRole } from '../auth/permissions.js';
+import {
+  parsePermissionsJson,
+  resolvePermissionsForUser,
+} from '../auth/permissions.js';
 
 @Controller('bootstrap')
 export class BootstrapController {
@@ -86,6 +89,7 @@ export class BootstrapController {
     const [
       settings,
       users,
+      roles,
       invites,
       activityLogs,
       products,
@@ -111,6 +115,9 @@ export class BootstrapController {
       canManageUsers
         ? this.prisma.systemUser.findMany({ orderBy: { createdAt: 'asc' } })
         : this.prisma.systemUser.findMany({ where: { id: currentUser.id } }),
+      canManageUsers
+        ? this.prisma.role.findMany({ orderBy: { createdAt: 'asc' } })
+        : Promise.resolve([]),
       canManageUsers
         ? this.prisma.userInvite.findMany({
             where: { usedAt: null },
@@ -227,7 +234,15 @@ export class BootstrapController {
         status: u.status,
         lastLogin: u.lastLogin,
         mustChangePassword: u.mustChangePassword,
-        permissions: getPermissionsForRole(u.role),
+        permissions: resolvePermissionsForUser(u),
+      })),
+      roles: roles.map((r) => ({
+        id: r.id,
+        name: r.name,
+        description: r.description ?? '',
+        permissions: parsePermissionsJson(r.permissionsJson),
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt,
       })),
       invites,
       activityLogs,

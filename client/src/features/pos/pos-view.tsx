@@ -54,6 +54,7 @@ export function PosView() {
   const {
     state,
     activeUser,
+    hasPermission,
     getProductStock,
     posCheckout,
     posDispatchOrder,
@@ -111,7 +112,7 @@ export function PosView() {
 
   const selectedCustomer = selectableCustomers.find((c) => c.id === customerId);
   const maxRoleDiscountPct =
-    activeUser.role === "Admin" || activeUser.role === "Manager"
+    activeUser.role === "Admin" || hasPermission("orders:high_discount")
       ? 50
       : Math.max(selectedCustomer?.customDiscountPct ?? 0, 15);
 

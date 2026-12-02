@@ -18,8 +18,8 @@ import {
   type AuthenticatedUser,
 } from './auth.decorators.js';
 import {
-  getPermissionsForRole,
   hasRequiredPermissions,
+  resolvePermissionsForUser,
   type Permission,
 } from './permissions.js';
 
@@ -88,7 +88,7 @@ export class JwtAuthGuard implements CanActivate {
       name: user.name,
       email: user.email,
       role: user.role,
-      permissions: getPermissionsForRole(user.role),
+      permissions: resolvePermissionsForUser(user),
       tokenVersion: user.tokenVersion,
       mustChangePassword: user.mustChangePassword,
     };

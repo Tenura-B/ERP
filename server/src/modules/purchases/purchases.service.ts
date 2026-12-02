@@ -6,7 +6,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service.js';
-import { getPermissionsForRole } from '../auth/permissions.js';
+import { ADMIN_ROLE_NAME } from '../auth/permissions.js';
 import {
   addDaysIso,
   nextDocNumber,
@@ -239,8 +239,12 @@ export class PurchasesService {
 
     const paidImmediately = dto.paymentStatus === 'Paid';
     if (paidImmediately) {
-      const perms = getPermissionsForRole(actor.role);
-      if (!perms.includes('*') && !perms.includes('payments:write')) {
+      const perms = actor.permissions ?? [];
+      if (
+        actor.role !== ADMIN_ROLE_NAME &&
+        !perms.includes('*') &&
+        !perms.includes('payments:write')
+      ) {
         throw new ForbiddenException(
           'Your role does not have permission to record supplier payments during GRN receiving.',
         );

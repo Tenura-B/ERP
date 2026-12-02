@@ -51,6 +51,7 @@ export interface ActorInfo {
   id: string;
   name: string;
   role: string;
+  permissions?: readonly string[];
 }
 
 export async function nextDocNumber(

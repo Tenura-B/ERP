@@ -104,10 +104,10 @@ export function AuthLayout({
               <div className="min-w-0">
                 <p className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
                   <ShieldCheck className="h-4 w-4 text-[#2563eb] shrink-0" />
-                  6 Role-Based Access Tiers
+                  Role-Based Access Control
                 </p>
                 <p className="truncate text-xs text-slate-500">
-                  Admin, Manager, Sales, Warehouse, Accountant &amp; Driver
+                  Admin-managed custom roles &amp; granular module permissions
                 </p>
               </div>
             </div>

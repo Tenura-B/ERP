@@ -95,7 +95,7 @@ export class OrdersService {
     tx: PrismaTx,
     customerId: string,
     rawItems: OrderItemInput[],
-    actorRole: string,
+    actor: ActorInfo,
   ) {
     const customer = await tx.customer.findUnique({
       where: { id: customerId },
@@ -119,10 +119,14 @@ export class OrdersService {
     );
 
     const custDefaultDiscount = toNumber(customer.customDiscountPct);
-    const maxAllowedDiscount =
-      actorRole === 'Admin' || actorRole === 'Manager'
-        ? 50
-        : Math.max(custDefaultDiscount, 15);
+    const perms = actor.permissions ?? [];
+    const allowHighDiscount =
+      actor.role === 'Admin' ||
+      perms.includes('*') ||
+      perms.includes('orders:high_discount');
+    const maxAllowedDiscount = allowHighDiscount
+      ? 50
+      : Math.max(custDefaultDiscount, 15);
 
     let subtotal = 0;
     let discountAmount = 0;
@@ -251,7 +255,7 @@ export class OrdersService {
         tx,
         dto.customerId,
         dto.items,
-        actor.role,
+        actor,
       );
 
       if (isOrder && dto.paymentType === 'Credit') {
@@ -390,7 +394,7 @@ export class OrdersService {
         tx,
         dto.customerId,
         dto.items,
-        actor.role,
+        actor,
       );
 
       const isOrder = dto.orderType === 'Sales Order';

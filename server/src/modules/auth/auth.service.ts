@@ -3,6 +3,8 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  Logger,
+  type OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -17,7 +19,12 @@ import {
   ACCESS_COOKIE_NAME,
   REFRESH_COOKIE_NAME,
 } from './auth.guards.js';
-import { getPermissionsForRole } from './permissions.js';
+import {
+  ADMIN_ROLE_NAME,
+  parsePermissionsJson,
+  resolvePermissionsForUser,
+  type Permission,
+} from './permissions.js';
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
@@ -34,12 +41,74 @@ interface RefreshTokenPayload {
 }
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
     private readonly configService: ConfigService<EnvConfig, true>,
   ) {}
+
+  async onModuleInit() {
+    await this.bootstrapInitialAdminFromEnv();
+  }
+
+  private async bootstrapInitialAdminFromEnv() {
+    const rawEmail = this.configService.get('INITIAL_ADMIN_EMAIL', {
+      infer: true,
+    });
+    const rawPassword = this.configService.get('INITIAL_ADMIN_PASSWORD', {
+      infer: true,
+    });
+    if (!rawEmail || !rawPassword) return;
+
+    const existingAdmins = await this.prisma.systemUser.count({
+      where: {
+        role: ADMIN_ROLE_NAME,
+        status: 'Active',
+        passwordHash: { not: null },
+      },
+    });
+    if (existingAdmins > 0) return;
+
+    const email = rawEmail.toLowerCase();
+    const name =
+      this.configService.get('INITIAL_ADMIN_NAME', { infer: true }) ||
+      'System Administrator';
+    const passwordHash = await argon2.hash(rawPassword, {
+      type: argon2.argon2id,
+    });
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.systemUser.deleteMany({ where: { passwordHash: null } });
+      await tx.systemUser.upsert({
+        where: { email },
+        update: {
+          name,
+          role: ADMIN_ROLE_NAME,
+          status: 'Active',
+          passwordHash,
+          permissionsJson: JSON.stringify(['*']),
+          mustChangePassword: false,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        },
+        create: {
+          name,
+          email,
+          role: ADMIN_ROLE_NAME,
+          status: 'Active',
+          passwordHash,
+          lastLogin: 'Initial admin setup',
+          permissionsJson: JSON.stringify(['*']),
+          mustChangePassword: false,
+        },
+      });
+    });
+
+    this.logger.log(`Bootstrapped initial Administrator account (${email}).`);
+  }
 
   async getSetupStatus() {
     const activeAdmins = await this.prisma.systemUser.count({
@@ -70,13 +139,15 @@ export class AuthService {
       where: { passwordHash: { not: null } },
     });
 
-    let assignedRole = 'Sales Staff';
+    let assignedRole = 'Pending';
     let assignedStatus: 'Active' | 'Pending' = 'Pending';
+    let permissions: Permission[] = [];
     let inviteId: string | undefined;
 
     if (passwordUserCount === 0) {
-      assignedRole = 'Admin';
+      assignedRole = ADMIN_ROLE_NAME;
       assignedStatus = 'Active';
+      permissions = ['*'];
     } else if (dto.inviteCode?.trim()) {
       const invite = await this.prisma.userInvite.findUnique({
         where: { code: dto.inviteCode.trim() },
@@ -87,17 +158,26 @@ export class AuthService {
         invite.expiresAt < new Date() ||
         (invite.email && invite.email.toLowerCase() !== email)
       ) {
-        throw new BadRequestException('Invalid, expired, or mismatched invite code');
+        throw new BadRequestException(
+          'Invalid, expired, or mismatched invite code',
+        );
       }
       assignedRole = invite.role;
       assignedStatus = 'Active';
       inviteId = invite.id;
+      if (invite.role === ADMIN_ROLE_NAME) {
+        permissions = ['*'];
+      } else {
+        const roleRecord = await this.prisma.role.findUnique({
+          where: { name: invite.role },
+        });
+        permissions = parsePermissionsJson(roleRecord?.permissionsJson);
+      }
     }
 
     const passwordHash = await argon2.hash(dto.password, {
       type: argon2.argon2id,
     });
-    const permissions = getPermissionsForRole(assignedRole);
 
     const user = await this.prisma.$transaction(async (tx) => {
       // Remove legacy passwordless bootstrap placeholder if this is the first real signup
@@ -398,6 +478,7 @@ export class AuthService {
     role: string;
     status: string;
     lastLogin: string;
+    permissionsJson?: string | null;
     mustChangePassword?: boolean;
   }) {
     return {
@@ -408,7 +489,7 @@ export class AuthService {
       status: user.status,
       lastLogin: user.lastLogin,
       mustChangePassword: Boolean(user.mustChangePassword),
-      permissions: getPermissionsForRole(user.role),
+      permissions: resolvePermissionsForUser(user),
     };
   }
 

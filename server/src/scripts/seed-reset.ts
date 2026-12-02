@@ -50,7 +50,11 @@ async function main() {
       prisma.documentSequence.deleteMany(),
       prisma.userInvite.deleteMany(),
       ...(includeAllUsers
-        ? [prisma.refreshSession.deleteMany(), prisma.systemUser.deleteMany()]
+        ? [
+            prisma.refreshSession.deleteMany(),
+            prisma.systemUser.deleteMany(),
+            prisma.role.deleteMany(),
+          ]
         : [
             prisma.systemUser.deleteMany({
               where: { email: { endsWith: '@drinkflow.local' } },

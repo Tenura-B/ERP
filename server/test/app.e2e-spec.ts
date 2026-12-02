@@ -15,6 +15,7 @@ describe('App & Security Auth/RBAC (e2e)', () => {
       prisma.refreshSession.deleteMany(),
       prisma.userInvite.deleteMany(),
       prisma.systemUser.deleteMany(),
+      prisma.role.deleteMany(),
       prisma.activityLog.deleteMany(),
       prisma.documentSequence.deleteMany(),
     ]);
@@ -113,10 +114,28 @@ describe('App & Security Auth/RBAC (e2e)', () => {
       .send({ email: 'admin@e2e.local', password: 'AdminPass123!' })
       .expect(200);
 
-    // 4. Admin creates invite for Driver -> Driver signs up -> RBAC 403 check
+    // 4. Admin creates custom roles -> creates invite -> user signs up -> RBAC 403 check
+    await adminAgent
+      .post('/api/admin/roles')
+      .send({
+        name: 'Route Driver',
+        description: 'Field delivery personnel',
+        permissions: ['dashboard:view', 'deliveries:read', 'deliveries:write'],
+      })
+      .expect(201);
+
+    await adminAgent
+      .post('/api/admin/roles')
+      .send({
+        name: 'Finance Clerk',
+        description: 'Accounting & expenses',
+        permissions: ['dashboard:view', 'accounting:read', 'expenses:read'],
+      })
+      .expect(201);
+
     const inviteRes = await adminAgent
       .post('/api/admin/invites')
-      .send({ email: 'driver@e2e.local', role: 'Driver' })
+      .send({ email: 'driver@e2e.local', role: 'Route Driver' })
       .expect(201);
     const inviteCode = inviteRes.body.code as string;
     expect(inviteCode).toMatch(/^DF-/);
@@ -131,7 +150,7 @@ describe('App & Security Auth/RBAC (e2e)', () => {
         inviteCode,
       })
       .expect(201);
-    expect(driverSignup.body.user.role).toBe('Driver');
+    expect(driverSignup.body.user.role).toBe('Route Driver');
 
     // Driver cannot update admin settings or record expenses -> 403
     await driverAgent
@@ -200,20 +219,19 @@ describe('App & Security Auth/RBAC (e2e)', () => {
 
     await adminAgent
       .post(`/api/admin/users/${pendingUser!.id}/approve`)
-      .send({ role: 'Accountant' })
+      .send({ role: 'Finance Clerk' })
       .expect(200);
 
     const approvedLogin = await request(server)
       .post('/api/auth/login')
       .send({ email: 'clerk@e2e.local', password: 'ClerkPass123!' })
       .expect(200);
-    expect(approvedLogin.body.user.role).toBe('Accountant');
+    expect(approvedLogin.body.user.role).toBe('Finance Clerk');
 
-    // 7. Driver /api/bootstrap omits Accountant/AP/Payroll data
-    // Re-enable driver lock or create second active driver to inspect bootstrap scoping
+    // 7. Route Driver /api/bootstrap omits Accountant/AP/Payroll data
     const drv2Invite = await adminAgent
       .post('/api/admin/invites')
-      .send({ email: 'driver2@e2e.local', role: 'Driver' })
+      .send({ email: 'driver2@e2e.local', role: 'Route Driver' })
       .expect(201);
     const drv2Agent = request.agent(server);
     await drv2Agent
@@ -234,7 +252,7 @@ describe('App & Security Auth/RBAC (e2e)', () => {
     const adminMe = await adminAgent.get('/api/auth/me').expect(200);
     await adminAgent
       .patch(`/api/admin/users/${adminMe.body.id as string}`)
-      .send({ role: 'Manager', status: 'Active' })
+      .send({ role: 'Finance Clerk', status: 'Active' })
       .expect(400);
 
     // 9. Temp-password user is blocked (403) until changing password
@@ -244,7 +262,7 @@ describe('App & Security Auth/RBAC (e2e)', () => {
         name: 'Counter Clerk',
         email: 'posclerk@e2e.local',
         password: 'TempPass123!',
-        role: 'Sales Staff',
+        role: 'Route Driver',
         status: 'Active',
       })
       .expect(201);

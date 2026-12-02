@@ -21,6 +21,7 @@
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:push": "prisma db push",
     "prisma:studio": "prisma studio",
+    "seed:admin": "npm run build && node dist/scripts/seed-admin.js",
     "seed:dev": "npm run build && node dist/scripts/seed-dev.js",
     "seed:reset": "npm run build && node dist/scripts/seed-reset.js",
     "db:up": "docker compose up -d",

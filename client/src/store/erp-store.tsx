@@ -10,6 +10,7 @@ import {
 import type {
   Customer,
   Driver,
+  ErpRoleDefinition,
   ErpState,
   ExpenseRecord,
   OrderLineItem,
@@ -61,6 +62,7 @@ const emptyErpState: ErpState = {
   returns: [],
   expenses: [],
   users: [],
+  roles: [],
   invites: [],
   activityLogs: [],
   settings: emptySettings,
@@ -71,7 +73,7 @@ const guestUser: SystemUser = {
   id: "",
   name: "Guest",
   email: "",
-  role: "Sales Staff",
+  role: "",
   status: "Inactive",
   lastLogin: "",
   permissions: [],
@@ -333,6 +335,16 @@ interface ErpContextValue {
     email: string;
     role: UserRole;
   }) => Promise<ActionResult & { invite?: UserInvite }>;
+  createRole: (input: {
+    name: string;
+    description?: string;
+    permissions: string[];
+  }) => Promise<ActionResult & { role?: ErpRoleDefinition }>;
+  updateRole: (
+    roleId: string,
+    input: { name: string; description?: string; permissions: string[] }
+  ) => Promise<ActionResult & { role?: ErpRoleDefinition }>;
+  deleteRole: (roleId: string) => Promise<ActionResult>;
   updateSettings: (settings: SystemSettings) => Promise<ActionResult>;
 }
 
@@ -361,7 +373,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       return;
     }
     const data = await apiClient.get<ErpState>("/bootstrap");
-    setState({ ...emptyErpState, ...data, invites: data.invites ?? [] });
+    setState({
+      ...emptyErpState,
+      ...data,
+      roles: data.roles ?? [],
+      invites: data.invites ?? [],
+    });
     setServerError(null);
   }, []);
 
@@ -423,7 +440,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         }
         const data = await apiClient.get<ErpState>("/bootstrap");
         if (!active) return;
-        setState({ ...emptyErpState, ...data, invites: data.invites ?? [] });
+        setState({
+          ...emptyErpState,
+          ...data,
+          roles: data.roles ?? [],
+          invites: data.invites ?? [],
+        });
         setServerError(null);
       })
       .catch((err: unknown) => {
@@ -939,6 +961,44 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
+  const createRole: ErpContextValue["createRole"] = async (input) => {
+    try {
+      const role = await apiClient.post<ErpRoleDefinition>("/admin/roles", input);
+      await refreshState();
+      return {
+        ok: true,
+        role,
+        message: `Role "${role.name}" created`,
+      };
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to create role";
+      return { ok: false, message };
+    }
+  };
+
+  const updateRole: ErpContextValue["updateRole"] = async (roleId, input) => {
+    try {
+      const role = await apiClient.patch<ErpRoleDefinition>(
+        `/admin/roles/${roleId}`,
+        input
+      );
+      await refreshState();
+      return {
+        ok: true,
+        role,
+        message: `Role "${role.name}" updated`,
+      };
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : "Failed to update role";
+      return { ok: false, message };
+    }
+  };
+
+  const deleteRole: ErpContextValue["deleteRole"] = (roleId) =>
+    runMutation("delete", `/admin/roles/${roleId}`, undefined, "Role deleted");
+
   const updateSettings: ErpContextValue["updateSettings"] = (settings) =>
     runMutation("patch", "/admin/settings", settings, "Settings saved");
 
@@ -998,6 +1058,9 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         approveUser,
         revokeUserSessions,
         createInvite,
+        createRole,
+        updateRole,
+        deleteRole,
         updateSettings,
       }}
     >

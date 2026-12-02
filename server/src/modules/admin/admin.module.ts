@@ -3,6 +3,8 @@ import {
   Body,
   ConflictException,
   Controller,
+  Delete,
+  Get,
   HttpCode,
   HttpStatus,
   Module,
@@ -15,22 +17,30 @@ import * as argon2 from 'argon2';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
-import { recordActivity, roundMoney, toNumber } from '../../common/erp-helpers.js';
+import {
+  recordActivity,
+  roundMoney,
+  toNumber,
+  type PrismaTx,
+} from '../../common/erp-helpers.js';
 import {
   CurrentUser,
   RequirePermissions,
   type AuthenticatedUser,
 } from '../auth/auth.decorators.js';
-import { getPermissionsForRole } from '../auth/permissions.js';
+import {
+  ADMIN_ROLE_NAME,
+  normalizePermissions,
+  parsePermissionsJson,
+  resolvePermissionsForUser,
+  type Permission,
+} from '../auth/permissions.js';
 
-const roleSchema = z.enum([
-  'Admin',
-  'Manager',
-  'Sales Staff',
-  'Warehouse Staff',
-  'Accountant',
-  'Driver',
-]);
+const roleNameSchema = z
+  .string()
+  .trim()
+  .min(2, 'Role name must be at least 2 characters')
+  .max(50, 'Role name must be 50 characters or fewer');
 
 const passwordSchema = z
   .string()
@@ -44,23 +54,31 @@ const createUserSchema = z.object({
   name: z.string().trim().min(1),
   email: z.string().trim().email(),
   password: passwordSchema.optional(),
-  role: roleSchema,
+  role: roleNameSchema,
   status: z.enum(['Active', 'Inactive', 'Pending']).default('Active'),
 });
 
 const updateUserSchema = z.object({
-  role: roleSchema,
+  role: roleNameSchema,
   status: z.enum(['Active', 'Inactive', 'Pending']),
 });
 
 const approveUserSchema = z.object({
-  role: roleSchema.optional(),
+  role: roleNameSchema.optional(),
 });
 
 const createInviteSchema = z.object({
   email: z.string().trim().email(),
-  role: roleSchema,
+  role: roleNameSchema,
   expiresInDays: z.coerce.number().int().min(1).max(30).default(7),
+});
+
+const roleUpsertSchema = z.object({
+  name: roleNameSchema,
+  description: z.string().trim().max(191).optional().default(''),
+  permissions: z
+    .array(z.string().trim().min(1))
+    .min(1, 'Select at least one permission'),
 });
 
 const settingsSchema = z.object({
@@ -85,6 +103,7 @@ function toPublicUser(user: {
   role: string;
   status: string;
   lastLogin: string;
+  permissionsJson?: string | null;
 }) {
   return {
     id: user.id,
@@ -93,13 +112,204 @@ function toPublicUser(user: {
     role: user.role,
     status: user.status,
     lastLogin: user.lastLogin,
-    permissions: getPermissionsForRole(user.role),
+    permissions: resolvePermissionsForUser(user),
+  };
+}
+
+function toPublicRole(role: {
+  id: string;
+  name: string;
+  description: string | null;
+  permissionsJson: string;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: role.id,
+    name: role.name,
+    description: role.description ?? '',
+    permissions: parsePermissionsJson(role.permissionsJson),
+    createdAt: role.createdAt,
+    updatedAt: role.updatedAt,
   };
 }
 
 @Controller('admin')
 export class AdminController {
   constructor(private readonly prisma: PrismaService) {}
+
+  private async resolveAssignedRole(
+    db: PrismaService | PrismaTx,
+    requestedRole: string,
+  ): Promise<{ roleName: string; permissions: Permission[] }> {
+    const trimmed = requestedRole.trim();
+    if (trimmed.toLowerCase() === ADMIN_ROLE_NAME.toLowerCase()) {
+      return { roleName: ADMIN_ROLE_NAME, permissions: ['*'] };
+    }
+
+    const roleRecord = await db.role.findUnique({
+      where: { name: trimmed },
+    });
+    if (!roleRecord) {
+      throw new BadRequestException(
+        `Role "${trimmed}" does not exist. Create the role in Users & Roles first.`,
+      );
+    }
+
+    return {
+      roleName: roleRecord.name,
+      permissions: parsePermissionsJson(roleRecord.permissionsJson),
+    };
+  }
+
+  @RequirePermissions('users:manage')
+  @Get('roles')
+  async listRoles() {
+    const roles = await this.prisma.role.findMany({
+      orderBy: { createdAt: 'asc' },
+    });
+    return roles.map(toPublicRole);
+  }
+
+  @RequirePermissions('users:manage')
+  @Post('roles')
+  async createRole(
+    @Body({ schema: roleUpsertSchema }) body: z.infer<typeof roleUpsertSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    const cleanName = body.name.trim();
+    if (cleanName.toLowerCase() === ADMIN_ROLE_NAME.toLowerCase()) {
+      throw new BadRequestException(
+        '"Admin" is a reserved built-in role and cannot be created manually.',
+      );
+    }
+
+    const existing = await this.prisma.role.findUnique({
+      where: { name: cleanName },
+    });
+    if (existing) {
+      throw new ConflictException(`Role "${cleanName}" already exists`);
+    }
+
+    const normalized = normalizePermissions(body.permissions);
+    if (normalized.length === 0) {
+      throw new BadRequestException('Select at least one valid permission');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const role = await tx.role.create({
+        data: {
+          name: cleanName,
+          description: body.description || null,
+          permissionsJson: JSON.stringify(normalized),
+        },
+      });
+      await recordActivity(
+        tx,
+        actor,
+        'Users & Roles',
+        'Created Role',
+        `Created role ${role.name} (${normalized.length} permission(s))`,
+      );
+      return toPublicRole(role);
+    });
+  }
+
+  @RequirePermissions('users:manage')
+  @Patch('roles/:id')
+  async updateRole(
+    @Param('id') id: string,
+    @Body({ schema: roleUpsertSchema }) body: z.infer<typeof roleUpsertSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    const existing = await this.prisma.role.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('Role not found');
+    }
+
+    const cleanName = body.name.trim();
+    if (cleanName.toLowerCase() === ADMIN_ROLE_NAME.toLowerCase()) {
+      throw new BadRequestException(
+        '"Admin" is a reserved built-in role name.',
+      );
+    }
+
+    if (cleanName.toLowerCase() !== existing.name.toLowerCase()) {
+      const dup = await this.prisma.role.findUnique({
+        where: { name: cleanName },
+      });
+      if (dup && dup.id !== id) {
+        throw new ConflictException(`Role "${cleanName}" already exists`);
+      }
+    }
+
+    const normalized = normalizePermissions(body.permissions);
+    if (normalized.length === 0) {
+      throw new BadRequestException('Select at least one valid permission');
+    }
+    const permissionsJson = JSON.stringify(normalized);
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.role.update({
+        where: { id },
+        data: {
+          name: cleanName,
+          description: body.description || null,
+          permissionsJson,
+        },
+      });
+
+      await tx.systemUser.updateMany({
+        where: { role: existing.name },
+        data: {
+          role: cleanName,
+          permissionsJson,
+        },
+      });
+
+      await recordActivity(
+        tx,
+        actor,
+        'Users & Roles',
+        'Updated Role',
+        `Updated role ${updated.name} (${normalized.length} permission(s))`,
+      );
+      return toPublicRole(updated);
+    });
+  }
+
+  @RequirePermissions('users:manage')
+  @Delete('roles/:id')
+  async deleteRole(
+    @Param('id') id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    const existing = await this.prisma.role.findUnique({ where: { id } });
+    if (!existing) {
+      throw new NotFoundException('Role not found');
+    }
+
+    const assignedUsers = await this.prisma.systemUser.count({
+      where: { role: existing.name },
+    });
+    if (assignedUsers > 0) {
+      throw new BadRequestException(
+        `Cannot delete role "${existing.name}" because ${assignedUsers} user(s) are assigned to it. Reassign those users first.`,
+      );
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.role.delete({ where: { id } });
+      await recordActivity(
+        tx,
+        actor,
+        'Users & Roles',
+        'Deleted Role',
+        `Deleted role ${existing.name}`,
+      );
+      return { ok: true, id };
+    });
+  }
 
   @RequirePermissions('users:manage')
   @Post('users')
@@ -115,11 +325,14 @@ export class AdminController {
       throw new ConflictException('A user with this email already exists');
     }
 
+    const { roleName, permissions } = await this.resolveAssignedRole(
+      this.prisma,
+      body.role,
+    );
+
     const passwordHash = body.password
       ? await argon2.hash(body.password, { type: argon2.argon2id })
       : null;
-
-    const permissions = getPermissionsForRole(body.role);
 
     return this.prisma.$transaction(async (tx) => {
       const user = await tx.systemUser.create({
@@ -127,7 +340,7 @@ export class AdminController {
           name: body.name,
           email,
           passwordHash,
-          role: body.role,
+          role: roleName,
           status: body.status,
           lastLogin: 'Never logged in',
           permissionsJson: JSON.stringify(permissions),
@@ -139,7 +352,7 @@ export class AdminController {
         actor,
         'Users & Roles',
         'Created User',
-        `${body.name} (${body.role})`,
+        `${body.name} (${roleName})`,
       );
       return toPublicUser(user);
     });
@@ -161,15 +374,20 @@ export class AdminController {
       throw new NotFoundException('User not found');
     }
 
+    const { roleName, permissions } = await this.resolveAssignedRole(
+      this.prisma,
+      body.role,
+    );
+
     if (
-      existing.role === 'Admin' &&
+      existing.role === ADMIN_ROLE_NAME &&
       existing.status === 'Active' &&
-      (body.role !== 'Admin' || body.status !== 'Active')
+      (roleName !== ADMIN_ROLE_NAME || body.status !== 'Active')
     ) {
       const otherAdmins = await this.prisma.systemUser.count({
         where: {
           id: { not: id },
-          role: 'Admin',
+          role: ADMIN_ROLE_NAME,
           status: 'Active',
         },
       });
@@ -180,13 +398,11 @@ export class AdminController {
       }
     }
 
-    const permissions = getPermissionsForRole(body.role);
-
     return this.prisma.$transaction(async (tx) => {
       const user = await tx.systemUser.update({
         where: { id },
         data: {
-          role: body.role,
+          role: roleName,
           status: body.status,
           permissionsJson: JSON.stringify(permissions),
           tokenVersion: { increment: 1 },
@@ -205,7 +421,7 @@ export class AdminController {
         actor,
         'Users & Roles',
         'Updated Access',
-        `Updated user ${user.name} → ${body.role} (${body.status})`,
+        `Updated user ${user.name} → ${roleName} (${body.status})`,
       );
       return toPublicUser(user);
     });
@@ -224,15 +440,18 @@ export class AdminController {
       throw new NotFoundException('User not found');
     }
 
-    const nextRole = body.role ?? existing.role;
-    const permissions = getPermissionsForRole(nextRole);
+    const requestedRole = body.role ?? existing.role;
+    const { roleName, permissions } = await this.resolveAssignedRole(
+      this.prisma,
+      requestedRole,
+    );
 
     return this.prisma.$transaction(async (tx) => {
       const user = await tx.systemUser.update({
         where: { id },
         data: {
           status: 'Active',
-          role: nextRole,
+          role: roleName,
           permissionsJson: JSON.stringify(permissions),
           tokenVersion: { increment: 1 },
         },
@@ -243,7 +462,7 @@ export class AdminController {
         actor,
         'Users & Roles',
         'Approved User',
-        `Approved ${user.name} as ${nextRole}`,
+        `Approved ${user.name} as ${roleName}`,
       );
       return { ok: true, user: toPublicUser(user) };
     });
@@ -300,6 +519,8 @@ export class AdminController {
       throw new ConflictException('A user with this email already exists');
     }
 
+    const { roleName } = await this.resolveAssignedRole(this.prisma, body.role);
+
     const code = `DF-${randomBytes(2).toString('hex').toUpperCase()}-${randomBytes(2).toString('hex').toUpperCase()}`;
     const expiresAt = new Date(
       Date.now() + body.expiresInDays * 24 * 60 * 60 * 1000,
@@ -309,7 +530,7 @@ export class AdminController {
       const invite = await tx.userInvite.create({
         data: {
           email,
-          role: body.role,
+          role: roleName,
           code,
           expiresAt,
           invitedById: actor.id,
@@ -320,7 +541,7 @@ export class AdminController {
         actor,
         'Users & Roles',
         'Invited Employee',
-        `Issued invite ${code} for ${email} (${body.role})`,
+        `Issued invite ${code} for ${email} (${roleName})`,
       );
       return invite;
     });
