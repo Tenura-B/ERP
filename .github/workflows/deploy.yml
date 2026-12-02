@@ -63,12 +63,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Compute lowercase image names
+      - name: Compute lowercase GHCR image names
         id: meta
         run: |
-          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
-          echo "api_image=${{ env.REGISTRY }}/${REPO_LOWER}-api" >> "$GITHUB_OUTPUT"
-          echo "web_image=${{ env.REGISTRY }}/${REPO_LOWER}-web" >> "$GITHUB_OUTPUT"
+          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "api_image=${{ env.REGISTRY }}/${OWNER}/drinkflow-api" >> "$GITHUB_OUTPUT"
+          echo "web_image=${{ env.REGISTRY }}/${OWNER}/drinkflow-web" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
@@ -111,6 +111,9 @@ jobs:
     name: Deploy to VPS
     needs: build-and-push
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
 
@@ -120,32 +123,33 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER || 'drinkflow-deploy' }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          port: ${{ secrets.VPS_PORT || 22 }}
           fingerprint: ${{ secrets.VPS_SSH_FINGERPRINT }}
           source: "docker-compose.prod.yml"
           target: "/opt/drinkflow"
 
-      - name: Pull images, migrate DB, restart DrinkFlow containers & verify health
+      - name: Pull images, migrate DB, start DrinkFlow containers & verify health
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER || 'drinkflow-deploy' }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          port: ${{ secrets.VPS_PORT || 22 }}
           fingerprint: ${{ secrets.VPS_SSH_FINGERPRINT }}
           script: |
             set -e
             cd /opt/drinkflow
             set -a && . ./.env.prod && set +a
-            echo "${{ secrets.GHCR_PULL_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+            export API_IMAGE="${{ needs.build-and-push.outputs.api_image }}:latest"
+            export WEB_IMAGE="${{ needs.build-and-push.outputs.web_image }}:latest"
+            echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
             docker compose -f docker-compose.prod.yml --env-file .env.prod pull api web
+            docker logout ghcr.io >/dev/null 2>&1 || true
             docker compose -f docker-compose.prod.yml --env-file .env.prod run --rm api npx prisma migrate deploy
             docker compose -f docker-compose.prod.yml --env-file .env.prod up -d api web
             docker compose -f docker-compose.prod.yml --env-file .env.prod ps
             API_HOST_PORT="${API_PORT:-5100}"
             for i in $(seq 1 15); do
               if docker compose -f docker-compose.prod.yml --env-file .env.prod exec -T api node -e "fetch('http://127.0.0.1:5000/api/health').then(async r => { const j = await r.json(); process.exit(r.ok && j.status === 'ok' ? 0 : 1); }).catch(() => process.exit(1))"; then
-                echo "API container healthcheck passed on port 5000 (host 127.0.0.1:${API_HOST_PORT})."
+                echo "API container healthcheck passed on 127.0.0.1:${API_HOST_PORT} (/api/health)."
                 exit 0
               fi
               sleep 2
