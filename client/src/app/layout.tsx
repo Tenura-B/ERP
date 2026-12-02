@@ -1,0 +1,24 @@
+import type { Metadata } from "next";
+import { env } from "@/lib/env";
+import { ErpProvider } from "@/store/erp-store";
+import { ErpShell } from "@/components/layout/erp-shell";
+import "@fontsource-variable/inter";
+import "./globals.css";
+
+export const metadata: Metadata = {
+  title: `${env.appName} — Beverage Distribution ERP`,
+  description:
+    "Wholesale beverage distribution ERP for inventory, sales orders, deliveries, invoicing, and accounting.",
+};
+
+export default function RootLayout({ children }: LayoutProps<"/">) {
+  return (
+    <html lang="en" className="h-full antialiased">
+      <body className="min-h-full">
+        <ErpProvider>
+          <ErpShell>{children}</ErpShell>
+        </ErpProvider>
+      </body>
+    </html>
+  );
+}

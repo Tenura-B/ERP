@@ -1,0 +1,539 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+model DocumentSequence {
+  prefix    String @id
+  lastValue Int    @default(0)
+}
+
+model SystemSetting {
+  id                    String   @id @default("default")
+  companyName           String
+  currency              String   @default("LKR")
+  warehouseName         String
+  warehouseAddress      String
+  taxId                 String
+  taxRatePct            Decimal  @default(0) @db.Decimal(5, 2)
+  defaultCreditTermDays Int      @default(15)
+  fefoEnabled           Boolean  @default(true)
+  blockOverCreditLimit  Boolean  @default(true)
+  lowStockAlertsEnabled Boolean  @default(true)
+  openingCashBalance    Decimal  @default(0) @db.Decimal(14, 2)
+  openingBankBalance    Decimal  @default(0) @db.Decimal(14, 2)
+  updatedAt             DateTime @updatedAt
+}
+
+model SystemUser {
+  id                  String           @id @default(cuid())
+  name                String
+  email               String           @unique
+  passwordHash        String?
+  role                String
+  status              String           @default("Active")
+  lastLogin           String
+  permissionsJson     String           @db.Text
+  failedLoginAttempts Int              @default(0)
+  lockedUntil         DateTime?
+  tokenVersion        Int              @default(0)
+  mustChangePassword  Boolean          @default(false)
+  createdAt           DateTime         @default(now())
+  refreshSessions     RefreshSession[]
+}
+
+model RefreshSession {
+  id        String     @id @default(cuid())
+  userId    String
+  tokenHash String     @unique
+  userAgent String?
+  ipAddress String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime   @default(now())
+  user      SystemUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model UserInvite {
+  id          String    @id @default(cuid())
+  email       String
+  role        String
+  code        String    @unique
+  expiresAt   DateTime
+  usedAt      DateTime?
+  invitedById String?
+  createdAt   DateTime  @default(now())
+
+  @@index([email])
+}
+
+model ActivityLog {
+  id        String   @id @default(cuid())
+  timestamp String
+  userName  String
+  role      String
+  module    String
+  action    String
+  details   String   @db.Text
+  createdAt DateTime @default(now())
+}
+
+model Product {
+  id                     String                  @id @default(cuid())
+  sku                    String                  @unique
+  barcode                String                  @unique
+  name                   String
+  brand                  String
+  category               String
+  variant                String
+  bottlesPerCase         Int
+  purchasePricePerBottle Decimal                 @db.Decimal(14, 2)
+  sellingPricePerBottle  Decimal                 @db.Decimal(14, 2)
+  wholesalePricePerCase  Decimal                 @db.Decimal(14, 2)
+  lowStockThresholdCases Int                     @default(20)
+  brandColor             String                  @default("#163b6b")
+  active                 Boolean                 @default(true)
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  batches                InventoryBatch[]
+  movements              StockMovement[]
+  customerPrices         CustomerProductPrice[]
+  poItems                PurchaseOrderItem[]
+  grnItems               GoodsReceivedNoteItem[]
+  orderItems             SalesOrderItem[]
+  invoiceItems           SalesInvoiceItem[]
+  deliveryStopItems      DeliveryStopItem[]
+  returns                ReturnRecord[]
+
+  @@index([brand, category, active])
+}
+
+model CustomerProductPrice {
+  id         String   @id @default(cuid())
+  productId  String
+  customerId String
+  casePrice  Decimal  @db.Decimal(14, 2)
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@unique([productId, customerId])
+}
+
+model InventoryBatch {
+  id                String          @id @default(cuid())
+  productId         String
+  batchNumber       String
+  expiryDate        String
+  receivedDate      String
+  warehouseZone     String
+  onHandBottles     Int             @default(0)
+  reservedBottles   Int             @default(0)
+  damagedBottles    Int             @default(0)
+  unitCostPerBottle Decimal         @db.Decimal(14, 2)
+  createdAt         DateTime        @default(now())
+  product           Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  movements         StockMovement[]
+  returns           ReturnRecord[]
+
+  @@index([productId, expiryDate])
+}
+
+model StockMovement {
+  id              String          @id @default(cuid())
+  timestamp       String
+  productId       String
+  batchId         String?
+  type            String
+  quantityBottles Int
+  reference       String
+  note            String          @db.Text
+  performedBy     String
+  createdAt       DateTime        @default(now())
+  product         Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
+  batch           InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  @@index([productId, createdAt])
+}
+
+model Supplier {
+  id                 String              @id @default(cuid())
+  code               String              @unique
+  name               String
+  category           String
+  contactName        String
+  phone              String
+  email              String
+  address            String
+  paymentTerms       String
+  outstandingPayable Decimal             @default(0) @db.Decimal(14, 2)
+  active             Boolean             @default(true)
+  createdAt          DateTime            @default(now())
+  purchaseOrders     PurchaseOrder[]
+  grns               GoodsReceivedNote[]
+  invoices           SupplierInvoice[]
+  payments           SupplierPayment[]
+}
+
+model PurchaseOrder {
+  id           String              @id @default(cuid())
+  poNumber     String              @unique
+  supplierId   String
+  orderDate    String
+  expectedDate String
+  status       String
+  totalAmount  Decimal             @db.Decimal(14, 2)
+  notes        String?             @db.Text
+  createdAt    DateTime            @default(now())
+  supplier     Supplier            @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  items        PurchaseOrderItem[]
+  grns         GoodsReceivedNote[]
+  invoices     SupplierInvoice[]
+
+  @@index([supplierId, status])
+}
+
+model PurchaseOrderItem {
+  id              String        @id @default(cuid())
+  purchaseOrderId String
+  productId       String
+  casesOrdered    Int
+  casesReceived   Int           @default(0)
+  costPerCase     Decimal       @db.Decimal(14, 2)
+  purchaseOrder   PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  product         Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+}
+
+model GoodsReceivedNote {
+  id            String                  @id @default(cuid())
+  grnNumber     String                  @unique
+  poId          String
+  supplierId    String
+  receivedDate  String
+  receivedBy    String
+  createdAt     DateTime                @default(now())
+  purchaseOrder PurchaseOrder           @relation(fields: [poId], references: [id], onDelete: Cascade)
+  supplier      Supplier                @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  items         GoodsReceivedNoteItem[]
+}
+
+model GoodsReceivedNoteItem {
+  id            String            @id @default(cuid())
+  grnId         String
+  productId     String
+  batchNumber   String
+  expiryDate    String
+  casesReceived Int
+  grn           GoodsReceivedNote @relation(fields: [grnId], references: [id], onDelete: Cascade)
+  product       Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+}
+
+model SupplierInvoice {
+  id            String            @id @default(cuid())
+  invoiceNumber String            @unique
+  supplierId    String
+  poId          String
+  issueDate     String
+  dueDate       String
+  totalAmount   Decimal           @db.Decimal(14, 2)
+  paidAmount    Decimal           @default(0) @db.Decimal(14, 2)
+  status        String
+  createdAt     DateTime          @default(now())
+  supplier      Supplier          @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  purchaseOrder PurchaseOrder     @relation(fields: [poId], references: [id], onDelete: Cascade)
+  payments      SupplierPayment[]
+
+  @@index([supplierId, status, dueDate])
+}
+
+model Customer {
+  id                 String                 @id @default(cuid())
+  code               String                 @unique
+  name               String
+  category           String
+  contactPerson      String
+  phone              String
+  email              String
+  billingAddress     String
+  deliveryAddress    String
+  paymentTerms       String
+  creditLimit        Decimal                @default(0) @db.Decimal(14, 2)
+  outstandingBalance Decimal                @default(0) @db.Decimal(14, 2)
+  creditBalance      Decimal                @default(0) @db.Decimal(14, 2)
+  customDiscountPct  Decimal                @default(0) @db.Decimal(5, 2)
+  active             Boolean                @default(true)
+  createdAt          DateTime               @default(now())
+  orders             SalesOrder[]
+  invoices           SalesInvoice[]
+  creditNotes        CreditNote[]
+  payments           CustomerPayment[]
+  deliveryStops      DeliveryStop[]
+  customPrices       CustomerProductPrice[]
+}
+
+model SalesOrder {
+  id             String           @id @default(cuid())
+  orderNumber    String           @unique
+  orderType      String
+  channel        String           @default("ERP")
+  customerId     String
+  orderDate      String
+  deliveryDate   String
+  paymentType    String
+  status         String
+  discountAmount Decimal          @default(0) @db.Decimal(14, 2)
+  taxAmount      Decimal          @default(0) @db.Decimal(14, 2)
+  totalAmount    Decimal          @db.Decimal(14, 2)
+  invoiceId      String?
+  stockReserved  Boolean          @default(false)
+  stockDeducted  Boolean          @default(false)
+  notes          String?          @db.Text
+  createdAt      DateTime         @default(now())
+  customer       Customer         @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items          SalesOrderItem[]
+  invoice        SalesInvoice?
+  deliveryStops  DeliveryStop[]
+
+  @@index([customerId, status])
+  @@index([orderDate])
+}
+
+model SalesOrderItem {
+  id                String             @id @default(cuid())
+  salesOrderId      String
+  productId         String
+  unit              String
+  quantity          Int
+  deliveredQty      Int                @default(0)
+  unitPrice         Decimal            @db.Decimal(14, 2)
+  discountPct       Decimal            @default(0) @db.Decimal(5, 2)
+  salesOrder        SalesOrder         @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
+  product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
+  deliveryStopItems DeliveryStopItem[]
+}
+
+model SalesInvoice {
+  id               String              @id @default(cuid())
+  invoiceNumber    String              @unique
+  orderId          String              @unique
+  customerId       String
+  issueDate        String
+  dueDate          String
+  subtotal         Decimal             @db.Decimal(14, 2)
+  discountAmount   Decimal             @default(0) @db.Decimal(14, 2)
+  taxAmount        Decimal             @default(0) @db.Decimal(14, 2)
+  creditNoteAmount Decimal             @default(0) @db.Decimal(14, 2)
+  totalAmount      Decimal             @db.Decimal(14, 2)
+  paidAmount       Decimal             @default(0) @db.Decimal(14, 2)
+  status           String
+  createdAt        DateTime            @default(now())
+  order            SalesOrder          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customer         Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items            SalesInvoiceItem[]
+  creditNotes      CreditNote[]
+  allocations      PaymentAllocation[]
+  deliveryStops    DeliveryStop[]
+
+  @@index([customerId, status, dueDate])
+}
+
+model SalesInvoiceItem {
+  id           String       @id @default(cuid())
+  invoiceId    String
+  productId    String
+  unit         String
+  quantity     Int
+  deliveredQty Int          @default(0)
+  unitPrice    Decimal      @db.Decimal(14, 2)
+  discountPct  Decimal      @default(0) @db.Decimal(5, 2)
+  invoice      SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+}
+
+model CreditNote {
+  id               String       @id @default(cuid())
+  creditNoteNumber String       @unique
+  invoiceId        String
+  customerId       String
+  date             String
+  reason           String       @db.Text
+  amount           Decimal      @db.Decimal(14, 2)
+  createdAt        DateTime     @default(now())
+  invoice          SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  customer         Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId, customerId])
+}
+
+model CustomerPayment {
+  id            String              @id @default(cuid())
+  receiptNumber String              @unique
+  customerId    String
+  date          String
+  method        String
+  amount        Decimal             @db.Decimal(14, 2)
+  status        String              @default("Posted")
+  collectedBy   String
+  reference     String?
+  createdAt     DateTime            @default(now())
+  customer      Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  allocations   PaymentAllocation[]
+
+  @@index([customerId, date])
+}
+
+model PaymentAllocation {
+  id        String          @id @default(cuid())
+  paymentId String
+  invoiceId String
+  amount    Decimal         @db.Decimal(14, 2)
+  payment   CustomerPayment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  invoice   SalesInvoice    @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([paymentId, invoiceId])
+}
+
+model SupplierPayment {
+  id                String          @id @default(cuid())
+  paymentNumber     String          @unique
+  supplierId        String
+  supplierInvoiceId String
+  date              String
+  method            String
+  amount            Decimal         @db.Decimal(14, 2)
+  reference         String?
+  createdAt         DateTime        @default(now())
+  supplier          Supplier        @relation(fields: [supplierId], references: [id], onDelete: Cascade)
+  supplierInvoice   SupplierInvoice @relation(fields: [supplierInvoiceId], references: [id], onDelete: Cascade)
+
+  @@index([supplierId, supplierInvoiceId])
+}
+
+model Driver {
+  id            String     @id @default(cuid())
+  name          String
+  phone         String
+  licenseNumber String     @unique
+  vehicleId     String?
+  status        String     @default("Available")
+  createdAt     DateTime   @default(now())
+  vehicles      Vehicle[]
+  deliveries    Delivery[]
+}
+
+model Vehicle {
+  id                     String          @id @default(cuid())
+  registrationNumber     String          @unique
+  model                  String
+  type                   String
+  capacityCases          Int
+  driverId               String?
+  status                 String          @default("Operational")
+  lastServiceDate        String
+  nextServiceDate        String
+  mileageKm              Int             @default(0)
+  monthlyFuelCost        Decimal         @default(0) @db.Decimal(14, 2)
+  monthlyMaintenanceCost Decimal         @default(0) @db.Decimal(14, 2)
+  createdAt              DateTime        @default(now())
+  driver                 Driver?         @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  deliveries             Delivery[]
+  expenses               ExpenseRecord[]
+}
+
+model Delivery {
+  id             String         @id @default(cuid())
+  deliveryNumber String         @unique
+  routeName      String
+  dispatchDate   String
+  vehicleId      String
+  driverId       String
+  status         String
+  createdAt      DateTime       @default(now())
+  vehicle        Vehicle        @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  driver         Driver         @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  stops          DeliveryStop[]
+
+  @@index([dispatchDate, status])
+}
+
+model DeliveryStop {
+  id               String             @id @default(cuid())
+  deliveryId       String
+  orderId          String
+  invoiceId        String?
+  customerId       String
+  plannedCases     Int
+  deliveredCases   Int                @default(0)
+  plannedBottles   Int                @default(0)
+  deliveredBottles Int                @default(0)
+  status           String             @default("Pending")
+  cashExpected     Decimal            @default(0) @db.Decimal(14, 2)
+  cashCollected    Decimal            @default(0) @db.Decimal(14, 2)
+  cashReconciled   Boolean            @default(false)
+  podSignedBy      String?
+  failureReason    String?
+  delivery         Delivery           @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+  order            SalesOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  invoice          SalesInvoice?      @relation(fields: [invoiceId], references: [id], onDelete: SetNull)
+  customer         Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items            DeliveryStopItem[]
+
+  @@index([deliveryId, orderId])
+}
+
+model DeliveryStopItem {
+  id           String         @id @default(cuid())
+  stopId       String
+  orderItemId  String
+  productId    String
+  unit         String
+  plannedQty   Int
+  deliveredQty Int            @default(0)
+  stop         DeliveryStop   @relation(fields: [stopId], references: [id], onDelete: Cascade)
+  orderItem    SalesOrderItem @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  product      Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@index([stopId])
+}
+
+model ReturnRecord {
+  id              String          @id @default(cuid())
+  returnNumber    String          @unique
+  kind            String
+  partyId         String
+  referenceNumber String
+  date            String
+  productId       String
+  batchId         String?
+  unit            String
+  quantity        Int
+  condition       String
+  resolution      String          @default("Pending Review")
+  creditAmount    Decimal         @db.Decimal(14, 2)
+  notes           String?         @db.Text
+  createdAt       DateTime        @default(now())
+  product         Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch           InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+
+  @@index([productId, partyId])
+}
+
+model ExpenseRecord {
+  id            String   @id @default(cuid())
+  date          String
+  category      String
+  description   String   @db.Text
+  amount        Decimal  @db.Decimal(14, 2)
+  paidTo        String
+  vehicleId     String?
+  paymentMethod String
+  createdAt     DateTime @default(now())
+  vehicle       Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+
+  @@index([date, category])
+}
