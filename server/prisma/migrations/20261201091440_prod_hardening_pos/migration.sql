@@ -1,51 +1,51 @@
 -- AlterTable
-ALTER TABLE `creditnote` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `CreditNote` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `customer` ADD COLUMN `active` BOOLEAN NOT NULL DEFAULT true,
+ALTER TABLE `Customer` ADD COLUMN `active` BOOLEAN NOT NULL DEFAULT true,
     ADD COLUMN `creditBalance` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `creditLimit` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `outstandingBalance` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `customDiscountPct` DECIMAL(5, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `customerpayment` ADD COLUMN `status` VARCHAR(191) NOT NULL DEFAULT 'Posted',
+ALTER TABLE `CustomerPayment` ADD COLUMN `status` VARCHAR(191) NOT NULL DEFAULT 'Posted',
     MODIFY `amount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `customerproductprice` MODIFY `casePrice` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `CustomerProductPrice` MODIFY `casePrice` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `deliverystop` ADD COLUMN `deliveredBottles` INTEGER NOT NULL DEFAULT 0,
+ALTER TABLE `DeliveryStop` ADD COLUMN `deliveredBottles` INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN `plannedBottles` INTEGER NOT NULL DEFAULT 0,
     MODIFY `cashExpected` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `cashCollected` DECIMAL(14, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `expenserecord` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `ExpenseRecord` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `inventorybatch` MODIFY `unitCostPerBottle` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `InventoryBatch` MODIFY `unitCostPerBottle` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `paymentallocation` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `PaymentAllocation` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `product` MODIFY `purchasePricePerBottle` DECIMAL(14, 2) NOT NULL,
+ALTER TABLE `Product` MODIFY `purchasePricePerBottle` DECIMAL(14, 2) NOT NULL,
     MODIFY `sellingPricePerBottle` DECIMAL(14, 2) NOT NULL,
     MODIFY `wholesalePricePerCase` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `purchaseorder` MODIFY `totalAmount` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `PurchaseOrder` MODIFY `totalAmount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `purchaseorderitem` MODIFY `costPerCase` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `PurchaseOrderItem` MODIFY `costPerCase` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `returnrecord` MODIFY `creditAmount` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `ReturnRecord` MODIFY `creditAmount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `salesinvoice` ADD COLUMN `taxAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0,
+ALTER TABLE `SalesInvoice` ADD COLUMN `taxAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `subtotal` DECIMAL(14, 2) NOT NULL,
     MODIFY `discountAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `creditNoteAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0,
@@ -53,37 +53,37 @@ ALTER TABLE `salesinvoice` ADD COLUMN `taxAmount` DECIMAL(14, 2) NOT NULL DEFAUL
     MODIFY `paidAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `salesinvoiceitem` MODIFY `unitPrice` DECIMAL(14, 2) NOT NULL,
+ALTER TABLE `SalesInvoiceItem` MODIFY `unitPrice` DECIMAL(14, 2) NOT NULL,
     MODIFY `discountPct` DECIMAL(5, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `salesorder` ADD COLUMN `channel` VARCHAR(191) NOT NULL DEFAULT 'ERP',
+ALTER TABLE `SalesOrder` ADD COLUMN `channel` VARCHAR(191) NOT NULL DEFAULT 'ERP',
     ADD COLUMN `taxAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `discountAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `totalAmount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `salesorderitem` MODIFY `unitPrice` DECIMAL(14, 2) NOT NULL,
+ALTER TABLE `SalesOrderItem` MODIFY `unitPrice` DECIMAL(14, 2) NOT NULL,
     MODIFY `discountPct` DECIMAL(5, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `supplier` ADD COLUMN `active` BOOLEAN NOT NULL DEFAULT true,
+ALTER TABLE `Supplier` ADD COLUMN `active` BOOLEAN NOT NULL DEFAULT true,
     MODIFY `outstandingPayable` DECIMAL(14, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `supplierinvoice` MODIFY `totalAmount` DECIMAL(14, 2) NOT NULL,
+ALTER TABLE `SupplierInvoice` MODIFY `totalAmount` DECIMAL(14, 2) NOT NULL,
     MODIFY `paidAmount` DECIMAL(14, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `supplierpayment` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
+ALTER TABLE `SupplierPayment` MODIFY `amount` DECIMAL(14, 2) NOT NULL;
 
 -- AlterTable
-ALTER TABLE `systemsetting` ADD COLUMN `taxRatePct` DECIMAL(5, 2) NOT NULL DEFAULT 0,
+ALTER TABLE `SystemSetting` ADD COLUMN `taxRatePct` DECIMAL(5, 2) NOT NULL DEFAULT 0,
     MODIFY `openingCashBalance` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `openingBankBalance` DECIMAL(14, 2) NOT NULL DEFAULT 0;
 
 -- AlterTable
-ALTER TABLE `vehicle` MODIFY `monthlyFuelCost` DECIMAL(14, 2) NOT NULL DEFAULT 0,
+ALTER TABLE `Vehicle` MODIFY `monthlyFuelCost` DECIMAL(14, 2) NOT NULL DEFAULT 0,
     MODIFY `monthlyMaintenanceCost` DECIMAL(14, 2) NOT NULL DEFAULT 0;
 
 -- CreateTable
