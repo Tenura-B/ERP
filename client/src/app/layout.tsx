@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import type { ReactNode } from "react";
 import { env } from "@/lib/env";
 import { ErpProvider } from "@/store/erp-store";
 import { ErpShell } from "@/components/layout/erp-shell";
@@ -11,7 +12,9 @@ export const metadata: Metadata = {
     "Wholesale beverage distribution ERP for inventory, sales orders, deliveries, invoicing, and accounting.",
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default function RootLayout({
+  children,
+}: Readonly<{ children: ReactNode }>) {
   return (
     <html lang="en" className="h-full antialiased">
       <body className="min-h-full">
