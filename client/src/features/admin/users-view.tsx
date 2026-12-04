@@ -71,6 +71,10 @@ const PERMISSION_GROUPS: {
       { key: "deliveries:write", label: "Dispatch & Complete Deliveries" },
       { key: "vehicles:read", label: "View Vehicles & Drivers" },
       { key: "vehicles:write", label: "Manage Vehicles & Drivers" },
+      { key: "trips:read", label: "View Van Trips (all)" },
+      { key: "trips:write", label: "Plan, Load & Dispatch Van Trips" },
+      { key: "trips:settle", label: "Settle Van Trips (restock & cash)" },
+      { key: "vansales:write", label: "Van Sales (rep: sell & take returns)" },
     ],
   },
   {

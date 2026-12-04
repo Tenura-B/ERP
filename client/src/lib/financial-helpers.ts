@@ -9,11 +9,20 @@ export interface FinancialSummary {
   cogs: number;
   grossProfit: number;
   operatingExpenses: number;
+  /** Van shortages + damaged stock written off at trip settlement (at cost). */
+  stockLosses: number;
   netProfit: number;
 }
 
-/** Compute AR/AP, cash & bank balances, COGS, gross profit, and net profit from ERP state. */
-export function computeFinancialSummary(state: ErpState): FinancialSummary {
+/**
+ * Compute AR/AP, cash & bank balances, COGS, gross profit, and net profit from ERP state.
+ * `datePrefix` ("2026-12" for a month, "" for all time) limits the P&L figures
+ * (revenue, COGS, expenses, losses); balances are always as of now.
+ */
+export function computeFinancialSummary(
+  state: ErpState,
+  datePrefix = ""
+): FinancialSummary {
   const ar = state.customers.reduce((s, c) => s + c.outstandingBalance, 0);
   const ap = state.suppliers.reduce((s, x) => s + x.outstandingPayable, 0);
 
@@ -68,15 +77,26 @@ export function computeFinancialSummary(state: ErpState): FinancialSummary {
 
   const validOrders = state.orders.filter((o) => {
     if (o.orderType !== "Sales Order" || o.status === "Cancelled") return false;
+    if (datePrefix && !o.orderDate.startsWith(datePrefix)) return false;
     const linked = o.invoiceId ? invoiceById.get(o.invoiceId) : undefined;
     return linked?.status !== "Voided";
   });
 
-  const revenue = validOrders.reduce((s, o) => {
-    const linked = o.invoiceId ? invoiceById.get(o.invoiceId) : undefined;
-    const credit = linked ? linked.creditNoteAmount : 0;
-    return s + Math.max(0, o.totalAmount - credit);
-  }, 0);
+  // Van returns are credited to the customer's account / refunded without a credit note.
+  const vanReturns = state.returns.filter(
+    (r) => r.tripId && (!datePrefix || r.date.startsWith(datePrefix))
+  );
+  const vanReturnValue = vanReturns.reduce(
+    (s, r) => s + r.creditAmount + (r.refundAmount ?? 0),
+    0
+  );
+
+  const revenue =
+    validOrders.reduce((s, o) => {
+      const linked = o.invoiceId ? invoiceById.get(o.invoiceId) : undefined;
+      const credit = linked ? linked.creditNoteAmount : 0;
+      return s + Math.max(0, o.totalAmount - credit);
+    }, 0) - vanReturnValue;
 
   let cogs = 0;
   for (const order of validOrders) {
@@ -87,19 +107,46 @@ export function computeFinancialSummary(state: ErpState): FinancialSummary {
         order.status === "Delivered" || order.status === "Partially Delivered"
           ? item.deliveredQty
           : item.quantity;
-      const bottles =
-        item.unit === "Case"
-          ? effectiveQty * prod.bottlesPerCase
-          : effectiveQty;
+      const bottlesPerUnit =
+        item.bottlesPerUnit ??
+        (item.unit === "Case"
+          ? prod.bottlesPerCase
+          : item.unit === "Carton"
+            ? prod.bottlesPerCarton ?? 1
+            : item.unit === "Pack"
+              ? prod.bottlesPerPack ?? 1
+              : 1);
+      const bottles = effectiveQty * bottlesPerUnit;
       const unitCost =
         avgBatchCost.get(prod.id) ?? prod.purchasePricePerBottle;
       cogs += bottles * unitCost;
     }
   }
 
+  // Good van returns go back into stock, so their cost leaves COGS.
+  for (const r of vanReturns) {
+    if (r.condition !== "Good") continue;
+    const prod = state.products.find((p) => p.id === r.productId);
+    if (!prod) continue;
+    const per =
+      r.unit === "Case"
+        ? prod.bottlesPerCase
+        : r.unit === "Carton"
+          ? prod.bottlesPerCarton ?? 1
+          : r.unit === "Pack"
+            ? prod.bottlesPerPack ?? 1
+            : 1;
+    cogs -= r.quantity * per * (avgBatchCost.get(prod.id) ?? prod.purchasePricePerBottle);
+  }
+
   const grossProfit = revenue - cogs;
-  const operatingExpenses = state.expenses.reduce((s, e) => s + e.amount, 0);
-  const netProfit = grossProfit - operatingExpenses;
+  const operatingExpenses = state.expenses
+    .filter((e) => !datePrefix || e.date.startsWith(datePrefix))
+    .reduce((s, e) => s + e.amount, 0);
+  const stockLosses = (state.routeTrips ?? [])
+    .filter((t) => t.status === "Settled" && (!datePrefix || t.tripDate.startsWith(datePrefix)))
+    .reduce((s, t) => s + t.summary.stockLoss, 0);
+  const netProfit = grossProfit - operatingExpenses - stockLosses;
 
   return {
     ar,
@@ -110,6 +157,7 @@ export function computeFinancialSummary(state: ErpState): FinancialSummary {
     cogs,
     grossProfit,
     operatingExpenses,
+    stockLosses,
     netProfit,
   };
 }

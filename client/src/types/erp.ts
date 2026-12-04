@@ -1,16 +1,22 @@
 export type ProductCategory = string;
 
+export type PackagingUnit = "Case" | "Carton" | "Pack" | "Bottle";
+
 export interface Product {
   id: string;
   sku: string;
-  barcode: string;
+  barcode?: string;
   name: string;
   brand: string;
   category: ProductCategory;
   variant: string;
+  bottlesPerPack?: number;
+  bottlesPerCarton?: number;
   bottlesPerCase: number;
   purchasePricePerBottle: number;
   sellingPricePerBottle: number;
+  packPrice?: number | null;
+  cartonPrice?: number | null;
   wholesalePricePerCase: number;
   lowStockThresholdCases: number;
   brandColor: string;
@@ -156,33 +162,61 @@ export interface Customer {
 export interface OrderLineItem {
   id?: string;
   productId: string;
-  unit: "Case" | "Bottle";
+  productNameSnapshot?: string | null;
+  productSkuSnapshot?: string | null;
+  unit: PackagingUnit;
+  bottlesPerUnit?: number;
   quantity: number;
   deliveredQty: number;
   unitPrice: number;
   discountPct: number;
+  lineTaxAmount?: number;
+  lineTotal?: number;
 }
 
 export type SalesOrderStatus =
+  | "Draft"
   | "Quotation"
   | "Pending Approval"
+  | "Pending Confirmation"
   | "Confirmed"
-  | "Picking & Packing"
   | "Partially Delivered"
   | "Dispatched"
   | "Delivered"
-  | "Cancelled";
+  | "Completed"
+  | "On Hold"
+  | "Cancelled"
+  | "Rejected";
+
+export interface OrderStatusHistoryEntry {
+  id: string;
+  orderId: string;
+  fromStatus: string | null;
+  toStatus: string;
+  changedBy: string;
+  reason?: string | null;
+  createdAt: string;
+}
 
 export interface SalesOrder {
   id: string;
   orderNumber: string;
   orderType: "Quotation" | "Sales Order";
   channel?: string;
+  tripId?: string | null;
   customerId: string;
   orderDate: string;
   deliveryDate: string;
   paymentType: "Cash" | "Credit";
   status: SalesOrderStatus;
+  warehouseName?: string;
+  warehouseZone?: string | null;
+  salesRepId?: string | null;
+  salesRepName?: string | null;
+  orderDiscountType?: "percent" | "amount" | null;
+  orderDiscountValue?: number;
+  deliveryCharge?: number;
+  advancePaymentAmount?: number;
   items: OrderLineItem[];
   discountAmount: number;
   taxAmount?: number;
@@ -191,6 +225,10 @@ export interface SalesOrder {
   stockReserved: boolean;
   stockDeducted: boolean;
   notes?: string;
+  internalNotes?: string | null;
+  billingAddressSnapshot?: string | null;
+  deliveryAddressSnapshot?: string | null;
+  statusHistory?: OrderStatusHistoryEntry[];
 }
 
 export type InvoiceStatus =
@@ -210,10 +248,17 @@ export interface SalesInvoice {
   subtotal: number;
   discountAmount: number;
   taxAmount?: number;
+  deliveryCharge?: number;
   creditNoteAmount: number;
   totalAmount: number;
   paidAmount: number;
   status: InvoiceStatus;
+  customerNameSnapshot?: string | null;
+  customerBillingAddressSnapshot?: string | null;
+  customerPhoneSnapshot?: string | null;
+  warehouseName?: string | null;
+  salesRepName?: string | null;
+  notes?: string | null;
   items: OrderLineItem[];
 }
 
@@ -227,7 +272,13 @@ export interface CreditNote {
   amount: number;
 }
 
-export type PaymentMethod = "Cash" | "Bank Transfer" | "Cheque" | "Card";
+export type PaymentMethod =
+  | "Cash"
+  | "Bank Transfer"
+  | "Cheque"
+  | "Card"
+  | "Online Payment"
+  | "Customer Credit";
 
 export interface CustomerPayment {
   id: string;
@@ -235,11 +286,15 @@ export interface CustomerPayment {
   customerId: string;
   date: string;
   method: PaymentMethod;
+  type?: "Payment" | "Refund";
   amount: number;
   status?: "Posted" | "Reversed";
   allocations: { invoiceId: string; amount: number }[];
   collectedBy: string;
   reference?: string;
+  reversalReason?: string | null;
+  reversedBy?: string | null;
+  reversedAt?: string | null;
 }
 
 export interface SupplierPayment {
@@ -281,7 +336,7 @@ export interface DeliveryStopItem {
   id: string;
   orderItemId: string;
   productId: string;
-  unit: "Case" | "Bottle";
+  unit: PackagingUnit;
   plannedQty: number;
   deliveredQty: number;
 }
@@ -300,6 +355,7 @@ export interface DeliveryStop {
   cashCollected: number;
   cashReconciled: boolean;
   podSignedBy?: string;
+  deliveredAt?: string | null;
   failureReason?: string;
   items?: DeliveryStopItem[];
 }
@@ -308,7 +364,10 @@ export interface Delivery {
   id: string;
   deliveryNumber: string;
   routeName: string;
+  warehouseName?: string;
   dispatchDate: string;
+  expectedDeliveryDate?: string | null;
+  actualDeliveryDate?: string | null;
   vehicleId: string;
   driverId: string;
   status:
@@ -317,6 +376,7 @@ export interface Delivery {
     | "In Transit"
     | "Completed"
     | "Partially Completed";
+  notes?: string | null;
   stops: DeliveryStop[];
 }
 
@@ -329,9 +389,12 @@ export interface ReturnRecord {
   date: string;
   productId: string;
   batchId?: string;
-  unit: "Case" | "Bottle";
+  unit: PackagingUnit;
   quantity: number;
-  condition: "Good" | "Damaged" | "Expired";
+  condition: "Good" | "Sellable" | "Damaged" | "Expired" | "Opened";
+  tripId?: string | null;
+  reason?: string | null;
+  restockable?: boolean;
   resolution:
     | "Pending Review"
     | "Restocked"
@@ -339,12 +402,16 @@ export interface ReturnRecord {
     | "Written Off"
     | "Returned to Supplier";
   creditAmount: number;
+  refundAmount?: number;
+  creditNoteId?: string | null;
   notes?: string;
 }
 
 export type ExpenseCategory =
   | "Fuel"
   | "Vehicle Maintenance"
+  | "Driver & Rep Allowance"
+  | "Tolls & Parking"
   | "Employee Salaries"
   | "Warehouse"
   | "Rent & Utilities"
@@ -358,6 +425,7 @@ export interface ExpenseRecord {
   amount: number;
   paidTo: string;
   vehicleId?: string;
+  tripId?: string | null;
   paymentMethod: PaymentMethod;
 }
 
@@ -444,4 +512,76 @@ export interface ErpState {
   activityLogs: ActivityLog[];
   settings: SystemSettings;
   activeUserId: string;
+  salesReps?: { id: string; name: string; role: string }[];
+  routeTrips?: RouteTrip[];
+}
+
+// ─── Van sales / route trips ────────────────────────────────────────────────
+
+export type RouteTripStatus =
+  | "Planned"
+  | "Loaded"
+  | "On Route"
+  | "Returned"
+  | "Settled"
+  | "Cancelled";
+
+export interface VanStockItem {
+  id: string;
+  tripId: string;
+  productId: string;
+  batchId: string;
+  loadedBottles: number;
+  soldBottles: number;
+  returnGoodBottles: number;
+  returnDamagedBottles: number;
+  countedGoodBottles: number;
+  damagedOnVanBottles: number;
+  shortageBottles: number;
+  unitCostPerBottle: number;
+}
+
+export interface RouteTripSummary {
+  salesCount: number;
+  sales: number;
+  cashSales: number;
+  creditSales: number;
+  returns: number;
+  cashRefunds: number;
+  netSales: number;
+  cogs: number;
+  grossProfit: number;
+  expenses: number;
+  stockLoss: number;
+  netProfit: number;
+  expectedCash: number;
+}
+
+export interface RouteTrip {
+  id: string;
+  tripNumber: string;
+  tripDate: string;
+  routeName: string;
+  vehicleId: string;
+  vehicleRegistration: string;
+  vehicleCapacityCases: number;
+  driverId: string;
+  driverName: string;
+  status: RouteTripStatus;
+  openingCash: number;
+  cashHandedIn: number;
+  cashVariance: number;
+  startMileage: number | null;
+  endMileage: number | null;
+  loadedAt: string | null;
+  departedAt: string | null;
+  returnedAt: string | null;
+  settledAt: string | null;
+  settledBy: string | null;
+  notes: string | null;
+  createdBy: string;
+  reps: { userId: string; userName: string }[];
+  stock: VanStockItem[];
+  orderIds: string[];
+  summary: RouteTripSummary;
 }

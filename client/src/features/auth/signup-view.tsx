@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { CheckCircle2, Clock, Eye, EyeOff, Loader2, Shield } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Clock, Eye, EyeOff, Loader2, Shield } from "lucide-react";
 import { apiClient } from "@/lib/api-client";
 import { useErp } from "@/store/erp-store";
 import { AuthLayout } from "./auth-layout";
@@ -117,9 +117,10 @@ export function SignupView() {
           </div>
           <Link
             href="/login"
-            className="flex h-10 w-full items-center justify-center rounded-lg bg-gradient-to-b from-[#2b2e33] to-[#111316] px-4 text-[13.5px] font-medium text-white shadow-sm"
+            className="flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[#093827] px-5 text-[14px] font-semibold text-white shadow-sm transition hover:bg-[#06291c]"
           >
-            Back to Sign in
+            <span>Back to Sign in</span>
+            <ArrowUpRight className="h-4 w-4" />
           </Link>
         </div>
       </AuthLayout>
@@ -128,7 +129,7 @@ export function SignupView() {
 
   return (
     <AuthLayout
-      title="Welcome to DrinkFlow"
+      title="Create your DrinkFlow account"
       subtitle={
         needsInitialAdmin
           ? "Set up your primary Administrator account"
@@ -140,11 +141,11 @@ export function SignupView() {
           : undefined
       }
     >
-      <form onSubmit={handleSubmit} className="space-y-3.5">
+      <form onSubmit={handleSubmit} className="space-y-4">
         {error && (
           <div
             role="alert"
-            className="rounded-lg border border-red-200 bg-red-50/90 px-3 py-2 text-xs text-red-700"
+            className="rounded-xl border border-red-200 bg-red-50/90 px-3.5 py-2.5 text-xs text-red-700"
           >
             {error}
           </div>
@@ -153,7 +154,7 @@ export function SignupView() {
         <div>
           <label
             htmlFor="signup-name"
-            className="mb-1.5 block text-[13px] font-medium text-slate-700"
+            className="mb-1.5 block text-[13px] font-semibold text-slate-800"
           >
             Full name
           </label>
@@ -165,16 +166,16 @@ export function SignupView() {
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder="Kasun Perera"
-            className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3.5 text-[14.5px] text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+            className="h-11 w-full rounded-xl border border-transparent bg-[#f3f4f6] px-4 text-[14px] text-slate-900 placeholder:text-slate-400 transition focus:border-[#093827]/30 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#093827]/15"
           />
         </div>
 
         <div>
           <label
             htmlFor="signup-email"
-            className="mb-1.5 block text-[13px] font-medium text-slate-700"
+            className="mb-1.5 block text-[13px] font-semibold text-slate-800"
           >
-            Email
+            Email address
           </label>
           <input
             id="signup-email"
@@ -183,15 +184,15 @@ export function SignupView() {
             required
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="Enter your work email"
-            className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3.5 text-[14.5px] text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+            placeholder="you@example.com"
+            className="h-11 w-full rounded-xl border border-transparent bg-[#f3f4f6] px-4 text-[14px] text-slate-900 placeholder:text-slate-400 transition focus:border-[#093827]/30 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#093827]/15"
           />
         </div>
 
         <div>
           <label
             htmlFor="signup-password"
-            className="mb-1.5 block text-[13px] font-medium text-slate-700"
+            className="mb-1.5 block text-[13px] font-semibold text-slate-800"
           >
             Password
           </label>
@@ -204,13 +205,13 @@ export function SignupView() {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Create a strong password"
-              className="h-11 w-full rounded-lg border border-slate-200 bg-white pl-3.5 pr-10 text-[14.5px] text-slate-900 placeholder:text-slate-400 transition focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+              className="h-11 w-full rounded-xl border border-transparent bg-[#f3f4f6] pl-4 pr-11 text-[14px] text-slate-900 placeholder:text-slate-400 transition focus:border-[#093827]/30 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#093827]/15"
             />
             <button
               type="button"
               onClick={() => setShowPassword((prev) => !prev)}
               aria-label={showPassword ? "Hide password" : "Show password"}
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700"
+              className="absolute right-3 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
             >
               {showPassword ? (
                 <EyeOff className="h-4 w-4" />
@@ -243,7 +244,7 @@ export function SignupView() {
             <div className="mb-1.5 flex items-center justify-between">
               <label
                 htmlFor="signup-invite"
-                className="text-[13px] font-medium text-slate-700"
+                className="text-[13px] font-semibold text-slate-800"
               >
                 Invite code{" "}
                 <span className="font-normal text-slate-400">(optional)</span>
@@ -258,7 +259,7 @@ export function SignupView() {
               value={inviteCode}
               onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
               placeholder="DF-XXXX-XXXX"
-              className="h-11 w-full rounded-lg border border-slate-200 bg-white px-3.5 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 transition focus:border-slate-400 focus:outline-none focus:ring-2 focus:ring-slate-900/10"
+              className="h-11 w-full rounded-xl border border-transparent bg-[#f3f4f6] px-4 font-mono text-sm text-slate-900 placeholder:font-sans placeholder:text-slate-400 transition focus:border-[#093827]/30 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#093827]/15"
             />
           </div>
         )}
@@ -266,17 +267,18 @@ export function SignupView() {
         <button
           type="submit"
           disabled={submitting}
-          className="mt-1 flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-gradient-to-b from-[#2b2e33] to-[#111316] px-4 text-[14.5px] font-medium text-white shadow-[0_8px_20px_-6px_rgba(17,19,22,0.55)] ring-1 ring-black/80 transition hover:from-[#1f2226] hover:to-[#08090b] disabled:cursor-not-allowed disabled:opacity-60"
+          className="mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#093827] px-6 text-[14.5px] font-semibold text-white shadow-sm transition hover:bg-[#06291c] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
         >
           {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
-          {submitting ? "Creating account..." : "Create an account"}
+          <span>{submitting ? "Creating account..." : "Create account"}</span>
+          {!submitting && <ArrowUpRight className="h-4 w-4" />}
         </button>
 
         <div className="pt-1 text-center text-xs text-slate-500">
           Already have an account?{" "}
           <Link
             href="/login"
-            className="font-medium text-blue-600 hover:text-blue-700 hover:underline"
+            className="font-semibold text-[#093827] hover:underline"
           >
             Sign in
           </Link>

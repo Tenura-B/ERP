@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -20,6 +21,7 @@ import {
   LogOut,
   Menu,
   Navigation,
+  MapPinned,
   Package,
   Receipt,
   RotateCcw,
@@ -90,6 +92,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Deliveries", href: "/deliveries", permission: "deliveries:read", icon: Navigation },
       { label: "Vehicles & Drivers", href: "/vehicles", permission: "vehicles:read", icon: Truck },
+      { label: "Van Stock", href: "/trips", permission: "trips:read", icon: MapPinned },
     ],
   },
   {
@@ -282,8 +285,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
     const openOrders = state.orders.filter(
       (o) =>
         o.status === "Pending Approval" ||
-        o.status === "Confirmed" ||
-        o.status === "Picking & Packing"
+        o.status === "Confirmed"
     ).length;
     const pendingReturns = state.returns.filter(
       (r) => r.resolution === "Pending Review"
@@ -404,17 +406,14 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
       {/* Brand Lockup */}
       <div className="flex h-15 items-center justify-between px-4 border-b border-slate-100">
         <Link href="/" className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white font-bold shadow-xs">
-            <svg
-              viewBox="0 0 24 24"
-              fill="none"
-              className="h-5 w-5"
-              stroke="currentColor"
-              strokeWidth="2"
-            >
-              <path d="M10 2h4v3l2.5 3.2A2 2 0 0 1 17 9.4V20a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V9.4a2 2 0 0 1 .5-1.2L10 5V2Z" />
-              <path d="M7 13h10" />
-            </svg>
+          <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-xl shadow-xs ring-1 ring-black/10">
+            <Image
+              src="/images/logo.jpg"
+              alt="DrinkFlow logo"
+              fill
+              sizes="36px"
+              className="object-cover scale-[1.45]"
+            />
           </div>
           {!collapsed && (
             <div className="min-w-0">

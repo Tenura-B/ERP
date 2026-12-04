@@ -194,8 +194,8 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
       .send({
         customerId,
         method: 'Cash',
-        amount: 15600,
-        allocations: [{ invoiceId, amount: 15600 }],
+        amount: 15000,
+        allocations: [{ invoiceId, amount: 15000 }],
       })
       .expect(201);
 
@@ -247,6 +247,17 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
         podSignedBy: 'Ruwan',
       })
       .expect(200);
+
+    // Settling the balance auto-completes the (already delivered) order.
+    await agent
+      .post('/api/payments/customer')
+      .send({
+        customerId,
+        method: 'Cash',
+        amount: 600,
+        allocations: [{ invoiceId, amount: 600 }],
+      })
+      .expect(201);
 
     const retRes = await agent
       .post('/api/returns')

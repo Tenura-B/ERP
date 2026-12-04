@@ -835,13 +835,13 @@ export function PurchasesView() {
                       <option value="">Select beverage SKU...</option>
                       {activeProducts.map((p) => (
                         <option key={p.id} value={p.id}>
-                          {p.name} · {p.sku} ({p.bottlesPerCase} btl/cs)
+                          {p.name} · {p.sku} ({p.bottlesPerCase} ea/cs)
                         </option>
                       ))}
                     </Select>
                     {selectedProd && (
                       <p className="mt-1 font-mono text-[10px] text-slate-500">
-                        SKU: {selectedProd.sku} · Barcode: {selectedProd.barcode}
+                        SKU: {selectedProd.sku}
                       </p>
                     )}
                   </div>

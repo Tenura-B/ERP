@@ -9,11 +9,13 @@ import {
 } from "@/lib/api-client";
 import type {
   Customer,
+  CustomerPayment,
   Driver,
   ErpRoleDefinition,
   ErpState,
   ExpenseRecord,
   OrderLineItem,
+  PackagingUnit,
   PaymentMethod,
   Product,
   ReturnRecord,
@@ -61,6 +63,7 @@ const emptyErpState: ErpState = {
   deliveries: [],
   returns: [],
   expenses: [],
+  routeTrips: [],
   users: [],
   roles: [],
   invites: [],
@@ -98,7 +101,6 @@ export interface ActionResult<T = unknown> {
 export type SaveProductInput = Omit<Product, "id" | "sku" | "barcode"> & {
   id?: string;
   sku?: string;
-  barcode?: string;
   openingCases?: number;
   openingZone?: WarehouseZone;
   openingExpiryDate?: string;
@@ -107,7 +109,7 @@ export type SaveProductInput = Omit<Product, "id" | "sku" | "barcode"> & {
 
 export interface PosCheckoutInput {
   customerId?: string;
-  paymentMethod: "Cash" | "Card" | "Bank Transfer" | "Credit";
+  paymentMethod: "Cash" | "Card" | "Bank Transfer" | "Online Payment" | "Credit";
   amountTendered?: number;
   cartDiscountType?: "percent" | "amount";
   cartDiscountValue?: number;
@@ -115,22 +117,53 @@ export interface PosCheckoutInput {
   notes?: string;
   items: {
     productId: string;
-    unit: "Case" | "Bottle";
+    unit: PackagingUnit;
     quantity: number;
+    freeBottles?: number;
     discountPct?: number;
   }[];
 }
+
+export type PosHoldOrderInput = Omit<PosCheckoutInput, "amountTendered">;
 
 export interface PosActionResult extends ActionResult {
   orderId?: string;
   orderNumber?: string;
   invoiceId?: string;
   invoiceNumber?: string;
+  receiptNumber?: string;
+  paymentId?: string;
   totalAmount?: number;
+  paidAmount?: number;
+  amountDue?: number;
   changeDue?: number;
+  payment?: CustomerPayment;
 }
 
 export type AuthStatus = "loading" | "unauthenticated" | "authenticated";
+
+export interface OrderUpsertInput {
+  orderType: "Quotation" | "Sales Order";
+  initialStatus?: "Draft" | "Quotation" | "Pending Confirmation" | "Confirmed";
+  customerId: string;
+  orderDate?: string;
+  deliveryDate: string;
+  paymentType: "Cash" | "Credit";
+  warehouseName?: string;
+  warehouseZone?: string;
+  salesRepId?: string;
+  salesRepName?: string;
+  orderDiscountType?: "percent" | "amount" | null;
+  orderDiscountValue?: number;
+  deliveryCharge?: number;
+  advancePaymentAmount?: number;
+  items: OrderLineItem[];
+  notes?: string;
+  internalNotes?: string;
+  billingAddressSnapshot?: string;
+  deliveryAddressSnapshot?: string;
+  idempotencyKey?: string;
+}
 
 interface ErpContextValue {
   state: ErpState;
@@ -218,30 +251,32 @@ interface ErpContextValue {
     customerId: string,
     customer: Omit<Customer, "id" | "outstandingBalance" | "creditBalance">
   ) => Promise<ActionResult>;
-  createOrder: (input: {
-    orderType: "Quotation" | "Sales Order";
-    customerId: string;
-    deliveryDate: string;
-    paymentType: "Cash" | "Credit";
-    items: OrderLineItem[];
-    notes?: string;
-  }) => Promise<ActionResult>;
+  createOrder: (input: OrderUpsertInput) => Promise<ActionResult>;
   updateOrder: (
     orderId: string,
-    input: {
-      orderType: "Quotation" | "Sales Order";
-      customerId: string;
-      deliveryDate: string;
-      paymentType: "Cash" | "Credit";
-      items: OrderLineItem[];
-      notes?: string;
-    }
+    input: OrderUpsertInput
   ) => Promise<ActionResult>;
   advanceOrderStatus: (
     orderId: string,
-    nextStatus: SalesOrder["status"]
+    nextStatus: SalesOrder["status"],
+    reason?: string
   ) => Promise<ActionResult>;
-  convertOrderToInvoice: (orderId: string) => Promise<ActionResult>;
+  convertOrderToInvoice: (
+    orderId: string,
+    idempotencyKey?: string
+  ) => Promise<ActionResult>;
+  collectOrderPayment: (
+    orderId: string,
+    input: {
+      method: PaymentMethod;
+      amount: number;
+      amountTendered?: number;
+      reference?: string;
+      markStatus?: "Delivered" | "Completed";
+      reason?: string;
+      idempotencyKey?: string;
+    }
+  ) => Promise<ActionResult>;
   createCreditNote: (input: {
     invoiceId: string;
     reason: string;
@@ -251,11 +286,17 @@ interface ErpContextValue {
   recordCustomerPayment: (input: {
     customerId: string;
     method: PaymentMethod;
+    type?: "Payment" | "Refund";
     amount: number;
     allocations: { invoiceId: string; amount: number }[];
+    autoAllocate?: boolean;
     reference?: string;
+    idempotencyKey?: string;
   }) => Promise<ActionResult>;
-  reverseCustomerPayment: (paymentId: string) => Promise<ActionResult>;
+  reverseCustomerPayment: (
+    paymentId: string,
+    reason?: string
+  ) => Promise<ActionResult>;
   recordSupplierPayment: (input: {
     supplierId: string;
     supplierInvoiceId: string;
@@ -264,11 +305,14 @@ interface ErpContextValue {
     reference?: string;
   }) => Promise<ActionResult>;
   createDelivery: (input: {
-    routeName: string;
+    routeName?: string;
+    warehouseName?: string;
     dispatchDate: string;
+    expectedDeliveryDate?: string;
     vehicleId: string;
     driverId: string;
     orderIds: string[];
+    notes?: string;
   }) => Promise<ActionResult>;
   updateDeliveryStatus: (
     deliveryId: string,
@@ -285,6 +329,86 @@ interface ErpContextValue {
     podSignedBy?: string;
     failureReason?: string;
   }) => Promise<ActionResult>;
+  createTrip: (input: {
+    tripDate: string;
+    routeName?: string;
+    vehicleId: string;
+    driverId: string;
+    repIds?: string[];
+    openingCash?: number;
+    startMileage?: number;
+    notes?: string;
+    items?: { productId: string; unit: string; quantity: number }[];
+  }) => Promise<ActionResult>;
+  createRep: (name: string, email?: string) => Promise<ActionResult>;
+  loadTrip: (
+    tripId: string,
+    items: { productId: string; unit: string; quantity: number }[]
+  ) => Promise<ActionResult>;
+  tripAction: (
+    tripId: string,
+    action: "depart" | "return" | "cancel",
+    body?: { endMileage?: number }
+  ) => Promise<ActionResult>;
+  vanSale: (
+    tripId: string,
+    input: {
+      customerId: string;
+      paymentMethod: "Cash" | "Bank Transfer" | "Credit";
+      amountTendered?: number;
+      cartDiscountType?: "percent" | "amount";
+      cartDiscountValue?: number;
+      notes?: string;
+      items: {
+        productId: string;
+        unit: string;
+        quantity: number;
+        freeBottles?: number;
+        discountPct?: number;
+      }[];
+    }
+  ) => Promise<ActionResult>;
+  vanReturn: (
+    tripId: string,
+    input: {
+      customerId: string;
+      productId: string;
+      unit: string;
+      quantity: number;
+      condition: "Good" | "Damaged" | "Expired";
+      settlement: "Credit Account" | "Cash Refund";
+      invoiceNumber?: string;
+      reason?: string;
+    }
+  ) => Promise<ActionResult>;
+  addTripExpense: (
+    tripId: string,
+    input: {
+      category: string;
+      amount: number;
+      description: string;
+      paidTo: string;
+      paymentMethod: string;
+    }
+  ) => Promise<ActionResult>;
+  settleTrip: (
+    tripId: string,
+    input: {
+      cashHandedIn?: number;
+      endMileage?: number;
+      items?: {
+        vanStockItemId: string;
+        countedGoodBottles: number;
+        damagedOnVanBottles: number;
+      }[];
+      products?: {
+        productId: string;
+        returnedBottles: number;
+        damagedBottles: number;
+      }[];
+      notes?: string;
+    }
+  ) => Promise<ActionResult>;
   addVehicle: (vehicle: Omit<Vehicle, "id">) => Promise<ActionResult>;
   updateVehicle: (
     vehicleId: string,
@@ -311,14 +435,27 @@ interface ErpContextValue {
   addExpense: (expense: Omit<ExpenseRecord, "id">) => Promise<ActionResult>;
   deleteExpense: (expenseId: string) => Promise<ActionResult>;
   posCheckout: (input: PosCheckoutInput) => Promise<PosActionResult>;
+  posHoldOrder: (input: PosHoldOrderInput) => Promise<PosActionResult>;
+  posResumeHoldOrder: (orderId: string) => Promise<PosActionResult>;
+  posRemoveHoldOrder: (orderId: string) => Promise<PosActionResult>;
   posDispatchOrder: (
     orderId: string,
     input: {
-      paymentMethod?: "Cash" | "Card" | "Bank Transfer";
+      paymentMethod?: "Cash" | "Card" | "Bank Transfer" | "Online Payment";
       amountTendered?: number;
       reference?: string;
     }
   ) => Promise<PosActionResult>;
+  posSettleCredit: (input: {
+    customerId: string;
+    method: PaymentMethod;
+    amount: number;
+    amountTendered?: number;
+    allocations?: { invoiceId: string; amount: number }[];
+    autoAllocate?: boolean;
+    reference?: string;
+    idempotencyKey?: string;
+  }) => Promise<PosActionResult>;
   addUser: (
     user: Omit<SystemUser, "id" | "lastLogin" | "permissions"> & {
       password?: string;
@@ -595,7 +732,11 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
                 body
               );
         await refreshState();
-        return { ok: true, message: res?.message ?? fallbackOkMessage };
+        return {
+          ok: true,
+          message: res?.message ?? fallbackOkMessage,
+          data: res,
+        };
       } catch (err) {
         const msg =
           err instanceof ApiError
@@ -665,7 +806,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         ok: true,
         message: id
           ? `Updated ${saved.sku} (${saved.name}).`
-          : `Created ${saved.sku} · Barcode ${saved.barcode}`,
+          : `Created ${saved.sku} (${saved.name}).`,
         data: saved,
       };
     } catch (err) {
@@ -754,23 +895,36 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
   const advanceOrderStatus: ErpContextValue["advanceOrderStatus"] = (
     orderId,
-    nextStatus
+    nextStatus,
+    reason
   ) =>
     runMutation(
       "patch",
       `/orders/${orderId}/status`,
-      { status: nextStatus },
+      { status: nextStatus, reason },
       `Order updated to ${nextStatus}`
     );
 
   const convertOrderToInvoice: ErpContextValue["convertOrderToInvoice"] = (
-    orderId
+    orderId,
+    idempotencyKey
   ) =>
     runMutation(
       "post",
       `/orders/${orderId}/invoice`,
-      undefined,
+      idempotencyKey ? { idempotencyKey } : undefined,
       "Sales invoice generated"
+    );
+
+  const collectOrderPayment: ErpContextValue["collectOrderPayment"] = (
+    orderId,
+    input
+  ) =>
+    runMutation(
+      "post",
+      `/orders/${orderId}/collect-payment`,
+      input,
+      "Payment collected and allocated"
     );
 
   const createCreditNote: ErpContextValue["createCreditNote"] = (input) =>
@@ -791,16 +945,19 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       "post",
       "/payments/customer",
       input,
-      "Payment recorded and allocated"
+      input.type === "Refund"
+        ? "Customer refund processed"
+        : "Payment recorded and allocated"
     );
 
   const reverseCustomerPayment: ErpContextValue["reverseCustomerPayment"] = (
-    paymentId
+    paymentId,
+    reason
   ) =>
     runMutation(
       "post",
       `/payments/customer/${paymentId}/reverse`,
-      {},
+      reason ? { reason } : {},
       "Payment reversed"
     );
 
@@ -844,6 +1001,30 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       "Delivery stop updated"
     );
 
+  const createTrip: ErpContextValue["createTrip"] = (input) =>
+    runMutation("post", "/route-trips", input, "Trip planned");
+
+  const createRep: ErpContextValue["createRep"] = (name, email) =>
+    runMutation("post", "/route-trips/reps", { name, email: email || undefined }, "Rep registered");
+
+  const loadTrip: ErpContextValue["loadTrip"] = (tripId, items) =>
+    runMutation("post", `/route-trips/${tripId}/load`, { items }, "Stock issued");
+
+  const tripAction: ErpContextValue["tripAction"] = (tripId, action, body) =>
+    runMutation("post", `/route-trips/${tripId}/${action}`, body ?? {}, "Trip updated");
+
+  const vanSale: ErpContextValue["vanSale"] = (tripId, input) =>
+    runMutation("post", `/route-trips/${tripId}/sales`, input, "Sale completed");
+
+  const vanReturn: ErpContextValue["vanReturn"] = (tripId, input) =>
+    runMutation("post", `/route-trips/${tripId}/returns`, input, "Return recorded");
+
+  const addTripExpense: ErpContextValue["addTripExpense"] = (tripId, input) =>
+    runMutation("post", `/route-trips/${tripId}/expenses`, input, "Expense recorded");
+
+  const settleTrip: ErpContextValue["settleTrip"] = (tripId, input) =>
+    runMutation("post", `/route-trips/${tripId}/settle`, input, "Trip settled");
+
   const addVehicle: ErpContextValue["addVehicle"] = (vehicle) =>
     runMutation("post", "/vehicles", vehicle, "Vehicle registered");
 
@@ -884,35 +1065,58 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const deleteExpense: ErpContextValue["deleteExpense"] = (expenseId) =>
     runMutation("delete", `/expenses/${expenseId}`, undefined, "Expense deleted");
 
-  const posCheckout: ErpContextValue["posCheckout"] = async (input) => {
+  const runPosAction = async (
+    request: () => Promise<PosActionResult>,
+    fallbackError: string
+  ): Promise<PosActionResult> => {
     try {
-      const res = await apiClient.post<PosActionResult>("/pos/checkout", input);
+      const res = await request();
       await refreshState();
       return { ...res, ok: true };
     } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "POS checkout failed";
+      const message = err instanceof Error ? err.message : fallbackError;
       return { ok: false, message };
     }
   };
 
-  const posDispatchOrder: ErpContextValue["posDispatchOrder"] = async (
+  const posCheckout: ErpContextValue["posCheckout"] = (input) =>
+    runPosAction(
+      () => apiClient.post<PosActionResult>("/pos/checkout", input),
+      "POS checkout failed"
+    );
+
+  const posHoldOrder: ErpContextValue["posHoldOrder"] = (input) =>
+    runPosAction(
+      () => apiClient.post<PosActionResult>("/pos/hold", input),
+      "Saving counter order failed"
+    );
+
+  const posResumeHoldOrder: ErpContextValue["posResumeHoldOrder"] = (orderId) =>
+    runPosAction(
+      () => apiClient.post<PosActionResult>(`/pos/hold/${orderId}/resume`, {}),
+      "Failed to resume held bill"
+    );
+
+  const posRemoveHoldOrder: ErpContextValue["posRemoveHoldOrder"] = (orderId) =>
+    runPosAction(
+      () => apiClient.delete<PosActionResult>(`/pos/hold/${orderId}`),
+      "Failed to remove held bill"
+    );
+
+  const posDispatchOrder: ErpContextValue["posDispatchOrder"] = (
     orderId,
     input
-  ) => {
-    try {
-      const res = await apiClient.post<PosActionResult>(
-        `/pos/dispatch-order/${orderId}`,
-        input
-      );
-      await refreshState();
-      return { ...res, ok: true };
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Counter dispatch failed";
-      return { ok: false, message };
-    }
-  };
+  ) =>
+    runPosAction(
+      () => apiClient.post<PosActionResult>(`/pos/dispatch-order/${orderId}`, input),
+      "Counter dispatch failed"
+    );
+
+  const posSettleCredit: ErpContextValue["posSettleCredit"] = (input) =>
+    runPosAction(
+      () => apiClient.post<PosActionResult>("/pos/settle-credit", input),
+      "Credit payment settlement failed"
+    );
 
   const addUser: ErpContextValue["addUser"] = (user) =>
     runMutation("post", "/admin/users", user, "User created");
@@ -1035,6 +1239,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         updateOrder,
         advanceOrderStatus,
         convertOrderToInvoice,
+        collectOrderPayment,
         createCreditNote,
         voidInvoice,
         recordCustomerPayment,
@@ -1043,6 +1248,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         createDelivery,
         updateDeliveryStatus,
         updateDeliveryStop,
+        createTrip,
+        createRep,
+        loadTrip,
+        tripAction,
+        vanSale,
+        vanReturn,
+        addTripExpense,
+        settleTrip,
         addVehicle,
         updateVehicle,
         addDriver,
@@ -1052,7 +1265,11 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         addExpense,
         deleteExpense,
         posCheckout,
+        posHoldOrder,
+        posResumeHoldOrder,
+        posRemoveHoldOrder,
         posDispatchOrder,
+        posSettleCredit,
         addUser,
         updateUserRole,
         approveUser,

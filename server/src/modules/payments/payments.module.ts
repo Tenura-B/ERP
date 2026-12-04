@@ -10,11 +10,16 @@ import {
   Post,
 } from '@nestjs/common';
 import { z } from 'zod';
+import { OrdersModule } from '../orders/orders.module.js';
+import { OrdersService } from '../orders/orders.service.js';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
+  applyCustomerPaymentInTx,
+  CUSTOMER_PAYMENT_METHODS,
+  fromCents,
   nextDocNumber,
   recordActivity,
-  roundMoney,
+  toCents,
   todayIso,
   toNumber,
 } from '../../common/erp-helpers.js';
@@ -26,7 +31,8 @@ import {
 
 const customerPaymentSchema = z.object({
   customerId: z.string().min(1),
-  method: z.enum(['Cash', 'Bank Transfer', 'Cheque', 'Card']),
+  method: z.enum(CUSTOMER_PAYMENT_METHODS),
+  type: z.enum(['Payment', 'Refund']).optional().default('Payment'),
   amount: z.coerce.number().positive(),
   allocations: z
     .array(
@@ -36,20 +42,31 @@ const customerPaymentSchema = z.object({
       }),
     )
     .default([]),
+  autoAllocate: z.boolean().optional().default(false),
   reference: z.string().optional(),
+  idempotencyKey: z.string().trim().optional(),
 });
+
+const reversePaymentSchema = z
+  .object({
+    reason: z.string().trim().optional(),
+  })
+  .optional();
 
 const supplierPaymentSchema = z.object({
   supplierId: z.string().min(1),
   supplierInvoiceId: z.string().min(1),
-  method: z.enum(['Cash', 'Bank Transfer', 'Cheque', 'Card']),
+  method: z.enum(['Cash', 'Bank Transfer', 'Cheque', 'Card', 'Online Payment']),
   amount: z.coerce.number().positive(),
   reference: z.string().optional(),
 });
 
 @Controller('payments')
 export class PaymentsController {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ordersService: OrdersService,
+  ) {}
 
   @RequirePermissions('payments:write')
   @Post('customer')
@@ -58,127 +75,14 @@ export class PaymentsController {
     body: z.infer<typeof customerPaymentSchema>,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    const paymentAmount = roundMoney(body.amount);
-    if (paymentAmount <= 0) {
-      throw new BadRequestException('Payment amount must be greater than zero');
-    }
-
-    const validAllocs = body.allocations
-      .filter((a) => a.amount > 0)
-      .map((a) => ({ invoiceId: a.invoiceId, amount: roundMoney(a.amount) }));
-
-    const totalAllocated = roundMoney(
-      validAllocs.reduce((sum, a) => sum + a.amount, 0),
-    );
-    if (totalAllocated > paymentAmount) {
-      throw new BadRequestException(
-        `Total allocated amount (LKR ${totalAllocated.toLocaleString()}) cannot exceed payment received (LKR ${paymentAmount.toLocaleString()}).`,
-      );
-    }
-
     return this.prisma.$transaction(async (tx) => {
-      const customer = await tx.customer.findUnique({
-        where: { id: body.customerId },
-      });
-      if (!customer) throw new NotFoundException('Customer not found');
-
-      for (const alloc of validAllocs) {
-        const inv = await tx.salesInvoice.findUnique({
-          where: { id: alloc.invoiceId },
-        });
-        if (!inv || inv.customerId !== body.customerId) {
-          throw new BadRequestException(
-            'Allocated invoice does not exist for this customer.',
-          );
-        }
-        if (inv.status === 'Voided' || inv.status === 'Paid') {
-          throw new BadRequestException(
-            `Cannot allocate payment to ${inv.invoiceNumber} (${inv.status}).`,
-          );
-        }
-        const invDue = roundMoney(
-          Math.max(0, toNumber(inv.totalAmount) - toNumber(inv.paidAmount)),
-        );
-        if (alloc.amount > invDue) {
-          throw new BadRequestException(
-            `Allocation (LKR ${alloc.amount.toLocaleString()}) exceeds balance due (LKR ${invDue.toLocaleString()}) on ${inv.invoiceNumber}.`,
-          );
-        }
-      }
-
-      const year = new Date().getFullYear();
-      const receiptNumber = await nextDocNumber(
+      const result = await applyCustomerPaymentInTx(tx, body, actor);
+      await this.ordersService.completePaidOrdersInTx(
         tx,
-        `PAY-${year}`,
-        `PAY-${year}`,
-        3,
-      );
-
-      for (const alloc of validAllocs) {
-        const inv = await tx.salesInvoice.findUnique({
-          where: { id: alloc.invoiceId },
-        });
-        if (!inv) continue;
-        const nextPaid = roundMoney(
-          Math.min(toNumber(inv.totalAmount), toNumber(inv.paidAmount) + alloc.amount),
-        );
-        const nextStatus =
-          nextPaid >= toNumber(inv.totalAmount) ? 'Paid' : 'Partially Paid';
-        await tx.salesInvoice.update({
-          where: { id: inv.id },
-          data: { paidAmount: nextPaid, status: nextStatus },
-        });
-      }
-
-      const payment = await tx.customerPayment.create({
-        data: {
-          receiptNumber,
-          customerId: body.customerId,
-          date: todayIso(),
-          method: body.method,
-          amount: paymentAmount,
-          status: 'Posted',
-          collectedBy: actor.name,
-          reference: body.reference,
-          allocations: { create: validAllocs },
-        },
-        include: { allocations: true },
-      });
-
-      const currentAr = toNumber(customer.outstandingBalance);
-      const nextAr = roundMoney(Math.max(0, currentAr - paymentAmount));
-      const excessCredit = roundMoney(Math.max(0, paymentAmount - currentAr));
-
-      await tx.customer.update({
-        where: { id: customer.id },
-        data: {
-          outstandingBalance: nextAr,
-          ...(excessCredit > 0
-            ? { creditBalance: { increment: excessCredit } }
-            : {}),
-        },
-      });
-
-      await recordActivity(
-        tx,
+        (body.allocations ?? []).map((a) => a.invoiceId),
         actor,
-        'Payments',
-        'Recorded Collection',
-        `${receiptNumber} — LKR ${paymentAmount.toLocaleString()} from ${customer.name}`,
       );
-
-      return {
-        ok: true,
-        message: 'Payment recorded and allocated.',
-        payment: {
-          ...payment,
-          amount: toNumber(payment.amount),
-          allocations: payment.allocations.map((a) => ({
-            ...a,
-            amount: toNumber(a.amount),
-          })),
-        },
-      };
+      return result;
     });
   }
 
@@ -187,6 +91,8 @@ export class PaymentsController {
   @Post('customer/:id/reverse')
   async reverseCustomerPayment(
     @Param('id') paymentId: string,
+    @Body({ schema: reversePaymentSchema })
+    body: z.infer<typeof reversePaymentSchema>,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
@@ -195,48 +101,87 @@ export class PaymentsController {
         include: { allocations: true, customer: true },
       });
       if (!payment) throw new NotFoundException('Payment not found');
-      if (payment.status === 'Voided') {
+      if (payment.status === 'Reversed' || payment.status === 'Voided') {
         throw new BadRequestException('Payment has already been reversed.');
       }
+
+      const paymentCents = toCents(payment.amount);
+      const isRefund = payment.type === 'Refund';
 
       for (const alloc of payment.allocations) {
         const inv = await tx.salesInvoice.findUnique({
           where: { id: alloc.invoiceId },
         });
         if (!inv) continue;
-        const nextPaid = roundMoney(
-          Math.max(0, toNumber(inv.paidAmount) - toNumber(alloc.amount)),
+        const nextPaidCents = Math.max(
+          0,
+          toCents(inv.paidAmount) - toCents(alloc.amount),
         );
         const nextStatus =
-          nextPaid <= 0
+          nextPaidCents <= 0
             ? inv.dueDate < todayIso()
               ? 'Overdue'
               : 'Unpaid'
             : 'Partially Paid';
         await tx.salesInvoice.update({
           where: { id: inv.id },
-          data: { paidAmount: nextPaid, status: nextStatus },
+          data: { paidAmount: fromCents(nextPaidCents), status: nextStatus },
         });
       }
 
       await tx.customerPayment.update({
         where: { id: payment.id },
-        data: { status: 'Voided' },
-      });
-
-      await tx.customer.update({
-        where: { id: payment.customerId },
         data: {
-          outstandingBalance: { increment: toNumber(payment.amount) },
+          status: 'Reversed',
+          reversalReason: body?.reason || null,
+          reversedBy: actor.name,
+          reversedAt: new Date(),
         },
       });
+
+      if (isRefund) {
+        await tx.customer.update({
+          where: { id: payment.customerId },
+          data: {
+            creditBalance: { increment: fromCents(paymentCents) },
+          },
+        });
+      } else {
+        const allocatedCents = payment.allocations.reduce(
+          (sum, a) => sum + toCents(a.amount),
+          0,
+        );
+        const unallocatedCents = Math.max(0, paymentCents - allocatedCents);
+        const curCreditCents = toCents(payment.customer.creditBalance);
+        const creditRevertCents = Math.min(curCreditCents, unallocatedCents);
+        const arRestoreCents = paymentCents - creditRevertCents;
+
+        await tx.customer.update({
+          where: { id: payment.customerId },
+          data: {
+            ...(arRestoreCents > 0
+              ? { outstandingBalance: { increment: fromCents(arRestoreCents) } }
+              : {}),
+            ...(creditRevertCents > 0
+              ? {
+                  creditBalance: fromCents(
+                    Math.max(0, curCreditCents - creditRevertCents),
+                  ),
+                }
+              : {}),
+            ...(payment.method === 'Customer Credit'
+              ? { creditBalance: { increment: fromCents(paymentCents) } }
+              : {}),
+          },
+        });
+      }
 
       await recordActivity(
         tx,
         actor,
         'Payments',
         'Reversed Payment',
-        `${payment.receiptNumber} reversed (LKR ${toNumber(payment.amount).toLocaleString()})`,
+        `${payment.receiptNumber} reversed (LKR ${fromCents(paymentCents).toLocaleString()})${body?.reason ? ` — ${body.reason}` : ''}`,
       );
 
       return {
@@ -253,7 +198,8 @@ export class PaymentsController {
     body: z.infer<typeof supplierPaymentSchema>,
     @CurrentUser() actor: AuthenticatedUser,
   ) {
-    const payAmt = roundMoney(body.amount);
+    const payCents = toCents(body.amount);
+    const payAmt = fromCents(payCents);
 
     return this.prisma.$transaction(async (tx) => {
       const supplier = await tx.supplier.findUnique({
@@ -273,12 +219,13 @@ export class PaymentsController {
         );
       }
 
-      const invDue = roundMoney(
-        Math.max(0, toNumber(supInv.totalAmount) - toNumber(supInv.paidAmount)),
+      const invDueCents = Math.max(
+        0,
+        toCents(supInv.totalAmount) - toCents(supInv.paidAmount),
       );
-      if (payAmt > invDue) {
+      if (payCents > invDueCents) {
         throw new BadRequestException(
-          `Payment (LKR ${payAmt.toLocaleString()}) exceeds supplier invoice balance due (LKR ${invDue.toLocaleString()}).`,
+          `Payment (LKR ${payAmt.toLocaleString()}) exceeds supplier invoice balance due (LKR ${fromCents(invDueCents).toLocaleString()}).`,
         );
       }
 
@@ -289,14 +236,14 @@ export class PaymentsController {
         `SPAY-${year}`,
         3,
       );
-      const nextPaid = roundMoney(toNumber(supInv.paidAmount) + payAmt);
+      const nextPaidCents = toCents(supInv.paidAmount) + payCents;
 
       await tx.supplierInvoice.update({
         where: { id: supInv.id },
         data: {
-          paidAmount: nextPaid,
+          paidAmount: fromCents(nextPaidCents),
           status:
-            nextPaid >= toNumber(supInv.totalAmount)
+            nextPaidCents >= toCents(supInv.totalAmount)
               ? 'Paid'
               : 'Partially Paid',
         },
@@ -317,8 +264,8 @@ export class PaymentsController {
       await tx.supplier.update({
         where: { id: supplier.id },
         data: {
-          outstandingPayable: roundMoney(
-            Math.max(0, toNumber(supplier.outstandingPayable) - payAmt),
+          outstandingPayable: fromCents(
+            Math.max(0, toCents(supplier.outstandingPayable) - payCents),
           ),
         },
       });
@@ -341,6 +288,7 @@ export class PaymentsController {
 }
 
 @Module({
+  imports: [OrdersModule],
   controllers: [PaymentsController],
 })
 export class PaymentsModule {}

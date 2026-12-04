@@ -1,7 +1,15 @@
 "use client";
 
 import * as React from "react";
-import { Ban, FileMinus, Printer, Receipt, Search } from "lucide-react";
+import {
+  Ban,
+  Banknote,
+  Download,
+  FileMinus,
+  Printer,
+  Receipt,
+  Search,
+} from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import type { CreditNote, SalesInvoice } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
@@ -12,15 +20,25 @@ import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
+import { CollectOrderPaymentModal } from "@/components/payments/collect-order-payment-modal";
+import { SamsonsInvoiceDocument } from "@/components/invoices/samsons-invoice-document";
+import { buildInvoiceDocData } from "@/lib/samsons-invoice-mapper";
+import { downloadSamsonsInvoicePdf } from "@/lib/samsons-invoice-pdf";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 export function InvoicesView() {
   const { state, hasPermission, createCreditNote, voidInvoice } = useErp();
   const canWrite = hasPermission("invoices:write");
+  const canPay = hasPermission("payments:write");
 
   const [tab, setTab] = React.useState<string>("All");
   const [search, setSearch] = React.useState("");
+  const [customerFilter, setCustomerFilter] = React.useState("All");
+  const [dateFrom, setDateFrom] = React.useState("");
+  const [dateTo, setDateTo] = React.useState("");
   const [previewInv, setPreviewInv] = React.useState<SalesInvoice | null>(null);
+  const [collectInv, setCollectInv] = React.useState<SalesInvoice | null>(null);
+  const [confirmVoid, setConfirmVoid] = React.useState(false);
   const [cnModalOpen, setCnModalOpen] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{
     ok: boolean;
@@ -52,14 +70,22 @@ export function InvoicesView() {
       if (tab !== "All" && tab !== "CreditNotes" && inv.status !== tab) {
         return false;
       }
+      if (customerFilter !== "All" && inv.customerId !== customerFilter) {
+        return false;
+      }
+      if (dateFrom && inv.issueDate < dateFrom) return false;
+      if (dateTo && inv.issueDate > dateTo) return false;
       if (!q) return true;
-      const cust = state.customers.find((c) => c.id === inv.customerId);
+      const custName =
+        inv.customerNameSnapshot ??
+        state.customers.find((c) => c.id === inv.customerId)?.name ??
+        "";
       return (
         inv.invoiceNumber.toLowerCase().includes(q) ||
-        (cust?.name.toLowerCase().includes(q) ?? false)
+        custName.toLowerCase().includes(q)
       );
     });
-  }, [state.invoices, state.customers, tab, search]);
+  }, [state.invoices, state.customers, tab, customerFilter, dateFrom, dateTo, search]);
 
   const activeInvoices = React.useMemo(
     () => state.invoices.filter((i) => i.status !== "Voided"),
@@ -79,10 +105,59 @@ export function InvoicesView() {
     setCnModalOpen(true);
   };
 
+  const handleExportCsv = () => {
+    const headers = [
+      "Invoice Number",
+      "Customer",
+      "Issue Date",
+      "Due Date",
+      "Subtotal",
+      "Discount",
+      "Tax",
+      "Delivery Charge",
+      "Credit Notes",
+      "Total",
+      "Paid",
+      "Balance Due",
+      "Status",
+    ];
+    const rows = filtered.map((inv) => {
+      const custName =
+        inv.customerNameSnapshot ??
+        state.customers.find((c) => c.id === inv.customerId)?.name ??
+        inv.customerId;
+      return [
+        inv.invoiceNumber,
+        custName,
+        inv.issueDate,
+        inv.dueDate,
+        inv.subtotal,
+        inv.discountAmount,
+        inv.taxAmount ?? 0,
+        inv.deliveryCharge ?? 0,
+        inv.creditNoteAmount,
+        inv.totalAmount,
+        inv.paidAmount,
+        Math.max(0, inv.totalAmount - inv.paidAmount),
+        inv.status,
+      ].join(",");
+    });
+    const blob = new Blob([[headers.join(","), ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `drinkflow-invoices-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const invoiceColumns: ColumnDef<SalesInvoice>[] = [
     {
       key: "inv",
       header: "Invoice #",
+      sortValue: (i) => i.invoiceNumber,
       cell: (i) => (
         <div>
           <p className="font-mono font-semibold text-slate-900">
@@ -98,23 +173,31 @@ export function InvoicesView() {
       key: "cust",
       header: "Customer",
       cell: (i) => {
-        const cust = state.customers.find((c) => c.id === i.customerId);
+        const custName =
+          i.customerNameSnapshot ??
+          state.customers.find((c) => c.id === i.customerId)?.name ??
+          i.customerId;
         return (
-          <span className="font-medium text-slate-800">
-            {cust?.name ?? i.customerId}
-          </span>
+          <div>
+            <p className="font-medium text-slate-800">{custName}</p>
+            {i.salesRepName && (
+              <p className="text-[11px] text-slate-400">Rep: {i.salesRepName}</p>
+            )}
+          </div>
         );
       },
     },
     {
       key: "due",
       header: "Due Date",
+      sortValue: (i) => i.dueDate,
       cell: (i) => formatDate(i.dueDate),
     },
     {
       key: "total",
       header: "Total",
       align: "right",
+      sortValue: (i) => i.totalAmount,
       cell: (i) => (
         <span className="font-semibold text-slate-900 tabular-nums">
           {formatCurrency(i.totalAmount)}
@@ -122,11 +205,24 @@ export function InvoicesView() {
       ),
     },
     {
+      key: "paid",
+      header: "Paid",
+      align: "right",
+      sortValue: (i) => i.paidAmount,
+      cell: (i) => (
+        <span className="text-emerald-700 font-medium tabular-nums">
+          {formatCurrency(i.paidAmount)}
+        </span>
+      ),
+    },
+    {
       key: "balance",
       header: "Balance Due",
       align: "right",
+      className: "pr-6",
+      sortValue: (i) => Math.max(0, i.totalAmount - i.paidAmount),
       cell: (i) => (
-        <span className="font-semibold text-amber-700 tabular-nums">
+        <span className="font-semibold text-amber-700 tabular-nums whitespace-nowrap">
           {formatCurrency(Math.max(0, i.totalAmount - i.paidAmount))}
         </span>
       ),
@@ -134,25 +230,52 @@ export function InvoicesView() {
     {
       key: "status",
       header: "Status",
-      cell: (i) => <StatusBadge status={i.status} />,
+      className: "pl-6",
+      sortValue: (i) => i.status,
+      cell: (i) => (
+        <div className="whitespace-nowrap">
+          <StatusBadge status={i.status} />
+        </div>
+      ),
     },
     {
       key: "actions",
       header: "",
       align: "right",
-      cell: (i) => (
-        <Button
-          size="sm"
-          variant="outline"
-          onClick={(e) => {
-            e.stopPropagation();
-            setPreviewInv(i);
-          }}
-        >
-          <Printer className="h-3.5 w-3.5" />
-          View / Print
-        </Button>
-      ),
+      cell: (i) => {
+        const due = Math.max(0, i.totalAmount - i.paidAmount);
+        const canCollectInv =
+          canPay && i.status !== "Voided" && i.status !== "Paid" && due > 0;
+        return (
+          <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+            {canCollectInv && (
+              <Button
+                size="sm"
+                variant="emerald"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setCollectInv(i);
+                }}
+              >
+                <Banknote className="h-3.5 w-3.5" />
+                Collect
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => {
+                e.stopPropagation();
+                setConfirmVoid(false);
+                setPreviewInv(i);
+              }}
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Details / PDF
+            </Button>
+          </div>
+        );
+      },
     },
   ];
 
@@ -234,19 +357,62 @@ export function InvoicesView() {
   const previewCustomer = activePreviewInv
     ? state.customers.find((c) => c.id === activePreviewInv.customerId)
     : null;
+  const previewOrder = activePreviewInv
+    ? state.orders.find((o) => o.id === activePreviewInv.orderId)
+    : null;
+  const previewPayments = activePreviewInv
+    ? state.customerPayments.filter((p) =>
+        p.allocations.some((a) => a.invoiceId === activePreviewInv.id)
+      )
+    : [];
+  const previewCreditNotes = activePreviewInv
+    ? state.creditNotes.filter((cn) => cn.invoiceId === activePreviewInv.id)
+    : [];
+  const previewActivities = activePreviewInv
+    ? state.activityLogs.filter((a) =>
+        a.details.includes(activePreviewInv.invoiceNumber)
+      )
+    : [];
+
+  const [exportingPdf, setExportingPdf] = React.useState(false);
+
+  const previewInvoiceData = activePreviewInv
+    ? buildInvoiceDocData({
+        invoice: activePreviewInv,
+        order: previewOrder ?? undefined,
+        customer: previewCustomer ?? undefined,
+        products: state.products,
+      })
+    : null;
+
+  const handleExportPdf = async () => {
+    if (!previewInvoiceData) return;
+    setExportingPdf(true);
+    try {
+      await downloadSamsonsInvoicePdf(previewInvoiceData);
+    } finally {
+      setExportingPdf(false);
+    }
+  };
 
   return (
     <div className="space-y-5">
       <PageHeader
         title="Invoice Management"
-        description="Track paid, unpaid, partially paid, and overdue invoices, issue credit notes, and print PDF invoices."
+        description="Track invoices, historical snapshots, payment history, credit notes, and printable PDF documents."
         actions={
-          canWrite ? (
-            <Button variant="outline" onClick={openCreditNoteModal}>
-              <FileMinus className="h-4 w-4" />
-              Issue Credit Note
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" size="sm" onClick={handleExportCsv}>
+              <Download className="h-3.5 w-3.5" />
+              Export CSV
             </Button>
-          ) : undefined
+            {canWrite && (
+              <Button variant="outline" onClick={openCreditNoteModal}>
+                <FileMinus className="h-4 w-4" />
+                Issue Credit Note
+              </Button>
+            )}
+          </div>
         }
       />
 
@@ -296,7 +462,7 @@ export function InvoicesView() {
 
       <Card>
         <CardContent className="pt-5 space-y-4">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <div className="flex flex-col gap-3">
             <Tabs
               active={tab}
               onChange={setTab}
@@ -307,16 +473,46 @@ export function InvoicesView() {
                 { id: "Overdue", label: "Overdue" },
                 { id: "Paid", label: "Paid" },
                 { id: "Voided", label: "Voided" },
-                { id: "CreditNotes", label: "Credit Notes", count: state.creditNotes.length },
+                {
+                  id: "CreditNotes",
+                  label: "Credit Notes",
+                  count: state.creditNotes.length,
+                },
               ]}
             />
-            <div className="relative w-full md:w-72">
-              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                <Input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search invoice # or customer..."
+                  className="pl-9"
+                />
+              </div>
+              <Select
+                aria-label="Filter invoices by customer"
+                value={customerFilter}
+                onChange={(e) => setCustomerFilter(e.target.value)}
+              >
+                <option value="All">All Customers</option>
+                {state.customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </Select>
               <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search invoice # or customer..."
-                className="pl-9"
+                type="date"
+                aria-label="Issue date from"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+              />
+              <Input
+                type="date"
+                aria-label="Issue date to"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
               />
             </div>
           </div>
@@ -332,145 +528,125 @@ export function InvoicesView() {
               data={filtered}
               columns={invoiceColumns}
               keyExtractor={(i) => i.id}
-              onRowClick={(i) => setPreviewInv(i)}
+              onRowClick={(i) => {
+                setConfirmVoid(false);
+                setPreviewInv(i);
+              }}
             />
           )}
         </CardContent>
       </Card>
 
-      {/* Printable Invoice Modal */}
+      {/* Printable Invoice Details & PDF Modal */}
       <Modal
-        open={Boolean(activePreviewInv)}
+        open={Boolean(activePreviewInv && previewInvoiceData)}
         onClose={() => setPreviewInv(null)}
         title={`Invoice ${activePreviewInv?.invoiceNumber ?? ""}`}
-        size="xl"
+        size="2xl"
         printable
       >
-        {activePreviewInv && (
+        {activePreviewInv && previewInvoiceData && (
           <div className="space-y-5 text-xs">
-            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
-              <div>
-                <p className="text-base font-bold text-slate-900">
-                  {state.settings.companyName}
+            <SamsonsInvoiceDocument data={previewInvoiceData} />
+
+            {/* Payment & Credit Note History (screen only) */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-2 border-t border-slate-100 no-print">
+              <div className="rounded-lg border border-slate-200 p-3 space-y-1.5">
+                <p className="font-semibold text-slate-800">
+                  Payment Allocations ({previewPayments.length})
                 </p>
-                <p className="text-slate-500">{state.settings.warehouseAddress}</p>
-                <p className="text-slate-500">Tax ID: {state.settings.taxId}</p>
+                {previewPayments.length === 0 ? (
+                  <p className="text-slate-400">No payments allocated yet.</p>
+                ) : (
+                  previewPayments.map((p) => {
+                    const alloc = p.allocations.find(
+                      (a) => a.invoiceId === activePreviewInv.id
+                    );
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex justify-between text-[11px] text-slate-600"
+                      >
+                        <span>
+                          <span className="font-mono text-slate-800">
+                            {p.receiptNumber}
+                          </span>{" "}
+                          ({p.method}) · {formatDate(p.date)}
+                        </span>
+                        <span className="font-semibold text-emerald-700 tabular-nums">
+                          {formatCurrency(alloc?.amount ?? p.amount)}
+                        </span>
+                      </div>
+                    );
+                  })
+                )}
               </div>
-              <div className="text-right">
-                <p className="font-mono text-sm font-bold text-[#163b6b]">
-                  {activePreviewInv.invoiceNumber}
+
+              <div className="rounded-lg border border-slate-200 p-3 space-y-1.5">
+                <p className="font-semibold text-slate-800">
+                  Invoice Activity &amp; Credit Notes
                 </p>
-                <p className="text-slate-500">
-                  Issue: {formatDate(activePreviewInv.issueDate)}
-                </p>
-                <p className="text-slate-500">
-                  Due: {formatDate(activePreviewInv.dueDate)}
-                </p>
-                <div className="mt-1">
-                  <StatusBadge status={activePreviewInv.status} />
-                </div>
+                {previewCreditNotes.map((cn) => (
+                  <div
+                    key={cn.id}
+                    className="flex justify-between text-[11px] text-emerald-700"
+                  >
+                    <span>
+                      {cn.creditNoteNumber}: {cn.reason}
+                    </span>
+                    <span className="tabular-nums font-semibold">
+                      -{formatCurrency(cn.amount)}
+                    </span>
+                  </div>
+                ))}
+                {previewActivities.length === 0 &&
+                previewCreditNotes.length === 0 ? (
+                  <p className="text-slate-400">No activity recorded.</p>
+                ) : (
+                  previewActivities.map((act) => (
+                    <p key={act.id} className="text-[11px] text-slate-500">
+                      {act.timestamp} · <strong>{act.action}</strong> (
+                      {act.userName})
+                    </p>
+                  ))
+                )}
               </div>
             </div>
 
-            <div>
-              <p className="font-semibold text-slate-700">Bill To:</p>
-              <p className="text-sm font-semibold text-slate-900">
-                {previewCustomer?.name}
-              </p>
-              <p className="text-slate-600">{previewCustomer?.billingAddress}</p>
-            </div>
-
-            <table className="w-full border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 bg-slate-50 text-left text-[10px] uppercase text-slate-500">
-                  <th className="px-3 py-2">Beverage SKU</th>
-                  <th className="px-3 py-2">Unit</th>
-                  <th className="px-3 py-2 text-right">Qty</th>
-                  <th className="px-3 py-2 text-right">Unit Price</th>
-                  <th className="px-3 py-2 text-right">Amount</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {activePreviewInv.items.map((item, idx) => {
-                  const prod = state.products.find((p) => p.id === item.productId);
-                  return (
-                    <tr key={idx}>
-                      <td className="px-3 py-2 font-medium text-slate-900">
-                        {prod?.name ?? item.productId}
-                      </td>
-                      <td className="px-3 py-2">{item.unit}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">
-                        {item.quantity}
-                      </td>
-                      <td className="px-3 py-2 text-right tabular-nums">
-                        {formatCurrency(item.unitPrice)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-semibold tabular-nums">
-                        {formatCurrency(
-                          item.quantity *
-                            item.unitPrice *
-                            (1 - item.discountPct / 100)
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-
-            <div className="ml-auto w-full sm:w-64 space-y-1.5 border-t border-slate-200 pt-3">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Subtotal</span>
-                <span className="tabular-nums">
-                  {formatCurrency(activePreviewInv.subtotal)}
+            {confirmVoid && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 p-3 flex flex-wrap items-center justify-between gap-2 no-print">
+                <span className="text-rose-800 font-medium">
+                  Void {activePreviewInv.invoiceNumber}? This reverses customer AR
+                  and detaches the order invoice link.
                 </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Discounts</span>
-                <span className="tabular-nums">
-                  -{formatCurrency(activePreviewInv.discountAmount)}
-                </span>
-              </div>
-              {(activePreviewInv.taxAmount ?? 0) > 0 && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Tax</span>
-                  <span className="tabular-nums">
-                    {formatCurrency(activePreviewInv.taxAmount ?? 0)}
-                  </span>
+                <div className="flex gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setConfirmVoid(false)}
+                  >
+                    Cancel
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={submitting}
+                    onClick={async () => {
+                      setSubmitting(true);
+                      try {
+                        const res = await voidInvoice(activePreviewInv.id);
+                        setFeedback(res);
+                        if (res.ok) setPreviewInv(null);
+                      } finally {
+                        setSubmitting(false);
+                      }
+                    }}
+                  >
+                    Confirm Void
+                  </Button>
                 </div>
-              )}
-              {activePreviewInv.creditNoteAmount > 0 && (
-                <div className="flex justify-between text-emerald-700">
-                  <span>Credit Notes</span>
-                  <span className="tabular-nums">
-                    -{formatCurrency(activePreviewInv.creditNoteAmount)}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between font-bold text-slate-900 border-t border-slate-200 pt-1.5">
-                <span>Net Total</span>
-                <span className="tabular-nums">
-                  {formatCurrency(activePreviewInv.totalAmount)}
-                </span>
               </div>
-              <div className="flex justify-between text-emerald-700">
-                <span>Paid</span>
-                <span className="tabular-nums">
-                  {formatCurrency(activePreviewInv.paidAmount)}
-                </span>
-              </div>
-              <div className="flex justify-between font-bold text-amber-700">
-                <span>Balance Due</span>
-                <span className="tabular-nums">
-                  {formatCurrency(
-                    Math.max(
-                      0,
-                      activePreviewInv.totalAmount - activePreviewInv.paidAmount
-                    )
-                  )}
-                </span>
-              </div>
-            </div>
+            )}
 
             <div className="flex flex-wrap justify-between gap-2 no-print">
               <div>
@@ -482,23 +658,27 @@ export function InvoicesView() {
                       type="button"
                       variant="destructive"
                       disabled={submitting}
-                      onClick={async () => {
-                        setSubmitting(true);
-                        try {
-                          const res = await voidInvoice(activePreviewInv.id);
-                          setFeedback(res);
-                          if (res.ok) setPreviewInv(null);
-                        } finally {
-                          setSubmitting(false);
-                        }
-                      }}
+                      onClick={() => setConfirmVoid(true)}
                     >
                       <Ban className="h-4 w-4" />
                       Void Invoice
                     </Button>
                   )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                {canPay &&
+                  activePreviewInv.status !== "Voided" &&
+                  activePreviewInv.status !== "Paid" &&
+                  activePreviewInv.totalAmount > activePreviewInv.paidAmount && (
+                    <Button
+                      type="button"
+                      variant="emerald"
+                      onClick={() => setCollectInv(activePreviewInv)}
+                    >
+                      <Banknote className="h-4 w-4" />
+                      Collect Payment
+                    </Button>
+                  )}
                 <Button
                   type="button"
                   variant="outline"
@@ -506,9 +686,18 @@ export function InvoicesView() {
                 >
                   Close
                 </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={exportingPdf}
+                  onClick={() => void handleExportPdf()}
+                >
+                  <Download className="h-4 w-4" />
+                  {exportingPdf ? "Generating PDF..." : "Export PDF"}
+                </Button>
                 <Button type="button" onClick={() => window.print()}>
                   <Printer className="h-4 w-4" />
-                  Print / Save PDF
+                  Print Invoice
                 </Button>
               </div>
             </div>
@@ -588,6 +777,13 @@ export function InvoicesView() {
           </div>
         </form>
       </Modal>
+
+      <CollectOrderPaymentModal
+        open={Boolean(collectInv)}
+        onClose={() => setCollectInv(null)}
+        invoice={collectInv}
+        onSuccess={(res) => setFeedback(res)}
+      />
     </div>
   );
 }

@@ -5,5 +5,6 @@ import { PosService } from './pos.service.js';
 @Module({
   controllers: [PosController],
   providers: [PosService],
+  exports: [PosService],
 })
 export class PosModule {}

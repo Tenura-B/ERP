@@ -3,7 +3,7 @@
 import * as React from "react";
 import { AlertCircle, CheckCircle2, Plus, RotateCcw } from "lucide-react";
 import { useErp } from "@/store/erp-store";
-import type { ReturnRecord } from "@/types/erp";
+import type { PackagingUnit, ReturnRecord } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -12,13 +12,21 @@ import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
+import { resolvePackagingUnitPrice } from "@/lib/inventory-helpers";
 import { formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
+
+const RESTOCKABLE_CONDITIONS = new Set<ReturnRecord["condition"]>([
+  "Good",
+  "Sellable",
+]);
 
 export function ReturnsView() {
   const { state, hasPermission, createReturn, resolveReturn } = useErp();
   const canWrite = hasPermission("returns:write");
 
-  const [tab, setTab] = React.useState<"All" | "Customer Return" | "Supplier Return">("All");
+  const [tab, setTab] = React.useState<
+    "All" | "Customer Return" | "Supplier Return"
+  >("All");
   const [modalOpen, setModalOpen] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{
     ok: boolean;
@@ -27,41 +35,76 @@ export function ReturnsView() {
   const [formError, setFormError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
-  const [kind, setKind] = React.useState<ReturnRecord["kind"]>("Customer Return");
+  const [kind, setKind] =
+    React.useState<ReturnRecord["kind"]>("Customer Return");
   const [partyId, setPartyId] = React.useState("");
+  const [selectedInvoiceId, setSelectedInvoiceId] = React.useState("");
   const [referenceNumber, setReferenceNumber] = React.useState("");
   const [productId, setProductId] = React.useState("");
-  const [unit, setUnit] = React.useState<"Case" | "Bottle">("Case");
+  const [unit, setUnit] = React.useState<PackagingUnit>("Case");
   const [quantity, setQuantity] = React.useState("");
-  const [condition, setCondition] = React.useState<ReturnRecord["condition"]>("Good");
+  const [condition, setCondition] =
+    React.useState<ReturnRecord["condition"]>("Sellable");
+  const [reason, setReason] = React.useState("");
+  const [restockable, setRestockable] = React.useState(true);
   const [creditAmount, setCreditAmount] = React.useState("");
+  const [refundAmount, setRefundAmount] = React.useState("0");
   const [notes, setNotes] = React.useState("");
 
   const openModal = () => {
     setFormError(null);
     setKind("Customer Return");
     setPartyId("");
+    setSelectedInvoiceId("");
     setReferenceNumber("");
     setProductId("");
     setUnit("Case");
     setQuantity("");
-    setCondition("Good");
+    setCondition("Sellable");
+    setReason("");
+    setRestockable(true);
     setCreditAmount("");
+    setRefundAmount("0");
     setNotes("");
     setModalOpen(true);
   };
 
+  const customerInvoices = React.useMemo(
+    () =>
+      state.invoices.filter(
+        (inv) =>
+          inv.status !== "Voided" && (!partyId || inv.customerId === partyId)
+      ),
+    [state.invoices, partyId]
+  );
+
+  const matchedInvoice = state.invoices.find((i) => i.id === selectedInvoiceId);
+
+  const selectableProducts = React.useMemo(() => {
+    if (kind === "Customer Return" && matchedInvoice) {
+      const invProductIds = new Set(
+        matchedInvoice.items.map((it) => it.productId)
+      );
+      return state.products.filter((p) => invProductIds.has(p.id));
+    }
+    return state.products;
+  }, [kind, matchedInvoice, state.products]);
+
   const recomputeSuggestedCredit = (
     prodId: string,
-    u: "Case" | "Bottle",
-    qStr: string
+    u: PackagingUnit,
+    qStr: string,
+    custId?: string
   ) => {
     const prod = state.products.find((p) => p.id === prodId);
     const q = Math.max(0, Number(qStr) || 0);
     if (!prod || q <= 0) return "";
-    const price =
-      u === "Case" ? prod.wholesalePricePerCase : prod.sellingPricePerBottle;
-    return String(Math.round(q * price));
+    const price = resolvePackagingUnitPrice(
+      prod,
+      u,
+      kind === "Customer Return" ? custId : undefined
+    );
+    return String(Math.round(q * price * 100) / 100);
   };
 
   const filtered = React.useMemo(
@@ -111,6 +154,7 @@ export function ReturnsView() {
             <p className="font-medium text-slate-800">{prod?.name}</p>
             <p className="text-[11px] text-slate-500">
               {r.quantity} {r.unit}(s)
+              {r.reason ? ` · ${r.reason}` : ""}
             </p>
           </div>
         );
@@ -159,9 +203,12 @@ export function ReturnsView() {
             setSubmitting(false);
           }
         };
+        const canRestock =
+          r.kind === "Customer Return" &&
+          RESTOCKABLE_CONDITIONS.has(r.condition);
         return (
           <div className="flex items-center justify-end gap-1">
-            {r.kind === "Customer Return" && r.condition === "Good" && (
+            {canRestock && (
               <Button
                 size="sm"
                 variant="emerald"
@@ -217,10 +264,13 @@ export function ReturnsView() {
       return;
     }
     const prod = state.products.find((p) => p.id === productId);
-    const defaultPrice =
-      unit === "Case"
-        ? prod?.wholesalePricePerCase ?? 0
-        : prod?.sellingPricePerBottle ?? 0;
+    const defaultPrice = prod
+      ? resolvePackagingUnitPrice(
+          prod,
+          unit,
+          kind === "Customer Return" ? partyId : undefined
+        )
+      : 0;
 
     setSubmitting(true);
     try {
@@ -233,10 +283,13 @@ export function ReturnsView() {
         unit,
         quantity: qtyNum,
         condition,
+        reason: reason.trim() || undefined,
+        restockable: RESTOCKABLE_CONDITIONS.has(condition) ? restockable : false,
         creditAmount:
           creditAmount !== ""
             ? Math.max(0, Number(creditAmount) || 0)
             : qtyNum * defaultPrice,
+        refundAmount: Math.max(0, Number(refundAmount) || 0),
         notes: notes.trim(),
       });
       if (res.ok) {
@@ -254,8 +307,8 @@ export function ReturnsView() {
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Returns Management"
-        description="Handle customer & supplier returns with condition inspection and approval to restock, quarantine, or write off."
+        title="Returns & Credit Notes"
+        description="Handle customer & supplier returns from invoices, inspect condition, prevent damaged restocking, and issue credit notes."
         actions={
           canWrite ? (
             <Button onClick={openModal}>
@@ -340,6 +393,7 @@ export function ReturnsView() {
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         title="Log Beverage Product Return"
+        description="Select the original sales invoice or enter a reference to validate quantities and generate credit notes."
       >
         <form onSubmit={handleSubmit} className="space-y-4">
           {formError && (
@@ -356,6 +410,8 @@ export function ReturnsView() {
                   const next = e.target.value as ReturnRecord["kind"];
                   setKind(next);
                   setPartyId("");
+                  setSelectedInvoiceId("");
+                  setReferenceNumber("");
                 }}
               >
                 <option value="Customer Return">Customer Return</option>
@@ -369,7 +425,10 @@ export function ReturnsView() {
               <Select
                 required
                 value={partyId}
-                onChange={(e) => setPartyId(e.target.value)}
+                onChange={(e) => {
+                  setPartyId(e.target.value);
+                  setSelectedInvoiceId("");
+                }}
               >
                 <option value="">
                   {kind === "Customer Return"
@@ -386,6 +445,57 @@ export function ReturnsView() {
                 ))}
               </Select>
             </div>
+
+            {kind === "Customer Return" && (
+              <div className="sm:col-span-2">
+                <Label>Original Sales Invoice (Recommended)</Label>
+                <Select
+                  value={selectedInvoiceId}
+                  onChange={(e) => {
+                    const invId = e.target.value;
+                    setSelectedInvoiceId(invId);
+                    const inv = state.invoices.find((i) => i.id === invId);
+                    if (inv) {
+                      setPartyId(inv.customerId);
+                      setReferenceNumber(inv.invoiceNumber);
+                      if (inv.items.length === 1) {
+                        const first = inv.items[0];
+                        setProductId(first.productId);
+                        setUnit(first.unit);
+                        setCreditAmount(
+                          recomputeSuggestedCredit(
+                            first.productId,
+                            first.unit,
+                            quantity,
+                            inv.customerId
+                          )
+                        );
+                      } else {
+                        setProductId("");
+                      }
+                    }
+                  }}
+                >
+                  <option value="">
+                    Select sales invoice (or enter manual reference below)...
+                  </option>
+                  {customerInvoices.map((inv) => {
+                    const custName =
+                      inv.customerNameSnapshot ??
+                      state.customers.find((c) => c.id === inv.customerId)
+                        ?.name ??
+                      "";
+                    return (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.invoiceNumber} — {custName} (
+                        {formatCurrency(inv.totalAmount)})
+                      </option>
+                    );
+                  })}
+                </Select>
+              </div>
+            )}
+
             <div>
               <Label>Beverage Product *</Label>
               <Select
@@ -395,12 +505,12 @@ export function ReturnsView() {
                   const nextProd = e.target.value;
                   setProductId(nextProd);
                   setCreditAmount(
-                    recomputeSuggestedCredit(nextProd, unit, quantity)
+                    recomputeSuggestedCredit(nextProd, unit, quantity, partyId)
                   );
                 }}
               >
                 <option value="">Select beverage SKU...</option>
-                {state.products.map((p) => (
+                {selectableProducts.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>
@@ -411,11 +521,19 @@ export function ReturnsView() {
               <Label>Condition</Label>
               <Select
                 value={condition}
-                onChange={(e) =>
-                  setCondition(e.target.value as ReturnRecord["condition"])
-                }
+                onChange={(e) => {
+                  const nextCond = e.target.value as ReturnRecord["condition"];
+                  setCondition(nextCond);
+                  if (!RESTOCKABLE_CONDITIONS.has(nextCond)) {
+                    setRestockable(false);
+                  } else {
+                    setRestockable(true);
+                  }
+                }}
               >
+                <option value="Sellable">Sellable (Unopened / Resalable)</option>
                 <option value="Good">Good (Resalable)</option>
+                <option value="Opened">Opened (Non-sellable)</option>
                 <option value="Damaged">Damaged / Broken</option>
                 <option value="Expired">Expired</option>
               </Select>
@@ -425,14 +543,16 @@ export function ReturnsView() {
               <Select
                 value={unit}
                 onChange={(e) => {
-                  const nextU = e.target.value as "Case" | "Bottle";
+                  const nextU = e.target.value as PackagingUnit;
                   setUnit(nextU);
                   setCreditAmount(
-                    recomputeSuggestedCredit(productId, nextU, quantity)
+                    recomputeSuggestedCredit(productId, nextU, quantity, partyId)
                   );
                 }}
               >
                 <option value="Case">Case</option>
+                <option value="Carton">Carton</option>
+                <option value="Pack">Pack</option>
                 <option value="Bottle">Bottle</option>
               </Select>
             </div>
@@ -447,13 +567,19 @@ export function ReturnsView() {
                 onChange={(e) => {
                   setQuantity(e.target.value);
                   setCreditAmount(
-                    recomputeSuggestedCredit(productId, unit, e.target.value)
+                    recomputeSuggestedCredit(
+                      productId,
+                      unit,
+                      e.target.value,
+                      partyId
+                    )
                   );
                 }}
               />
             </div>
           </div>
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <Label>Reference Invoice / PO #</Label>
               <Input
@@ -463,24 +589,50 @@ export function ReturnsView() {
               />
             </div>
             <div>
-              <Label>Credit Value (LKR) *</Label>
+              <Label>Credit Note Value (LKR) *</Label>
               <Input
                 type="number"
                 min={0}
                 step="0.01"
                 required
-                placeholder="Auto-calculated from price"
+                placeholder="Auto-calculated"
                 value={creditAmount}
                 onChange={(e) => setCreditAmount(e.target.value)}
               />
             </div>
+            <div>
+              <Label>Return Reason</Label>
+              <Input
+                value={reason}
+                placeholder="e.g. Short expiry / Breakage"
+                onChange={(e) => setReason(e.target.value)}
+              />
+            </div>
           </div>
+
+          <label className="flex items-center gap-2 text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={RESTOCKABLE_CONDITIONS.has(condition) && restockable}
+              disabled={!RESTOCKABLE_CONDITIONS.has(condition)}
+              onChange={(e) => setRestockable(e.target.checked)}
+            />
+            <span>
+              Eligible for restocking into sellable warehouse inventory
+              {!RESTOCKABLE_CONDITIONS.has(condition) && (
+                <span className="ml-1 text-rose-600 font-medium">
+                  (Disabled: {condition} goods cannot be restocked)
+                </span>
+              )}
+            </span>
+          </label>
+
           <div>
             <Label>Inspection Notes</Label>
             <Textarea
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Describe return condition..."
+              placeholder="Describe return condition and batch details..."
             />
           </div>
           <div className="flex justify-end gap-2">

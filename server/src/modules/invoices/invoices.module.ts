@@ -11,9 +11,10 @@ import {
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
+  fromCents,
   nextDocNumber,
   recordActivity,
-  roundMoney,
+  toCents,
   todayIso,
   toNumber,
 } from '../../common/erp-helpers.js';
@@ -48,25 +49,27 @@ export class InvoicesController {
         throw new BadRequestException('Cannot issue credit note on voided invoice.');
       }
 
-      const currentTotal = toNumber(invoice.totalAmount);
-      const currentPaid = toNumber(invoice.paidAmount);
-      const remainingDue = roundMoney(Math.max(0, currentTotal - currentPaid));
-      const creditAmount = roundMoney(body.amount);
+      const currentTotalCents = toCents(invoice.totalAmount);
+      const currentPaidCents = toCents(invoice.paidAmount);
+      const remainingDueCents = Math.max(0, currentTotalCents - currentPaidCents);
+      const creditCents = toCents(body.amount);
+      const creditAmount = fromCents(creditCents);
 
-      if (creditAmount > remainingDue) {
+      if (creditCents > remainingDueCents) {
         throw new BadRequestException(
-          `Credit note amount (LKR ${creditAmount.toLocaleString()}) exceeds remaining unpaid invoice balance (LKR ${remainingDue.toLocaleString()}).`,
+          `Credit note amount (LKR ${creditAmount.toLocaleString()}) exceeds remaining unpaid invoice balance (LKR ${fromCents(remainingDueCents).toLocaleString()}).`,
         );
       }
 
       const year = new Date().getFullYear();
       const cnNumber = await nextDocNumber(tx, `CN-${year}`, `CN-${year}`, 3);
 
-      const nextTotal = roundMoney(currentTotal - creditAmount);
+      const nextTotalCents = currentTotalCents - creditCents;
+      const nextTotal = fromCents(nextTotalCents);
       const nextStatus =
-        currentPaid >= nextTotal
+        currentPaidCents >= nextTotalCents
           ? 'Paid'
-          : currentPaid > 0
+          : currentPaidCents > 0
             ? 'Partially Paid'
             : invoice.status;
 
@@ -84,8 +87,8 @@ export class InvoicesController {
       await tx.salesInvoice.update({
         where: { id: invoice.id },
         data: {
-          creditNoteAmount: roundMoney(
-            toNumber(invoice.creditNoteAmount) + creditAmount,
+          creditNoteAmount: fromCents(
+            toCents(invoice.creditNoteAmount) + creditCents,
           ),
           totalAmount: nextTotal,
           status: nextStatus,
@@ -99,8 +102,8 @@ export class InvoicesController {
         await tx.customer.update({
           where: { id: cust.id },
           data: {
-            outstandingBalance: roundMoney(
-              Math.max(0, toNumber(cust.outstandingBalance) - creditAmount),
+            outstandingBalance: fromCents(
+              Math.max(0, toCents(cust.outstandingBalance) - creditCents),
             ),
           },
         });
@@ -142,7 +145,8 @@ export class InvoicesController {
         );
       }
 
-      const invoiceTotal = toNumber(invoice.totalAmount);
+      const invoiceTotalCents = toCents(invoice.totalAmount);
+      const invoiceTotal = fromCents(invoiceTotalCents);
 
       await tx.salesInvoice.update({
         where: { id: invoice.id },
@@ -156,8 +160,8 @@ export class InvoicesController {
         await tx.customer.update({
           where: { id: cust.id },
           data: {
-            outstandingBalance: roundMoney(
-              Math.max(0, toNumber(cust.outstandingBalance) - invoiceTotal),
+            outstandingBalance: fromCents(
+              Math.max(0, toCents(cust.outstandingBalance) - invoiceTotalCents),
             ),
           },
         });

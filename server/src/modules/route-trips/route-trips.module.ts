@@ -1,0 +1,1056 @@
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  ForbiddenException,
+  Module,
+  NotFoundException,
+  Param,
+  Post,
+} from '@nestjs/common';
+import { z } from 'zod';
+import { PrismaService } from '../../database/prisma.service.js';
+import {
+  allocateFefoBatches,
+  fromCents,
+  nextDocNumber,
+  nowTimestamp,
+  percentOfCents,
+  recordActivity,
+  resolveProductUnitPriceCents,
+  toBottles,
+  toCents,
+  todayIso,
+  toNumber,
+  vanAvailableBottles,
+  VAN_SELLING_STATUSES,
+  type PrismaTx,
+} from '../../common/erp-helpers.js';
+import {
+  CurrentUser,
+  RequirePermissions,
+  type AuthenticatedUser,
+} from '../auth/auth.decorators.js';
+import { PosModule } from '../pos/pos.module.js';
+import { PosService } from '../pos/pos.service.js';
+
+const OPEN_TRIP_STATUSES = ['Planned', 'Loaded', 'On Route', 'Returned'];
+const UNITS = ['Case', 'Carton', 'Pack', 'Bottle'] as const;
+
+const quickRepSchema = z.object({
+  name: z.string().trim().min(2, 'Enter the rep name'),
+  email: z.string().trim().email().optional().or(z.literal('')),
+});
+
+const loadItemSchema = z.object({
+  productId: z.string().min(1),
+  unit: z.enum(UNITS),
+  quantity: z.coerce.number().int().min(1),
+});
+
+const createTripSchema = z.object({
+  tripDate: z.string().min(1),
+  routeName: z.string().trim().optional().default(''),
+  vehicleId: z.string().min(1),
+  driverId: z.string().min(1),
+  repIds: z.array(z.string().min(1)).optional().default([]),
+  /** When given, the lorry is loaded and sent on route in the same step. */
+  items: z.array(loadItemSchema).optional().default([]),
+  openingCash: z.coerce.number().min(0).default(0),
+  startMileage: z.coerce.number().int().min(0).optional(),
+  notes: z.string().trim().optional(),
+});
+
+const loadSchema = z.object({
+  items: z.array(loadItemSchema).min(1),
+});
+
+const returnTripSchema = z.object({
+  endMileage: z.coerce.number().int().min(0).optional(),
+});
+
+const vanSaleSchema = z.object({
+  customerId: z.string().min(1, 'Select the customer (shop)'),
+  paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Credit']),
+  amountTendered: z.coerce.number().min(0).optional(),
+  cartDiscountType: z.enum(['percent', 'amount']).optional(),
+  cartDiscountValue: z.coerce.number().min(0).optional(),
+  notes: z.string().optional(),
+  items: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        unit: z.enum(UNITS),
+        quantity: z.coerce.number().int().min(1),
+        freeBottles: z.coerce.number().int().min(0).optional().default(0),
+        discountPct: z.coerce.number().min(0).max(50).optional(),
+      }),
+    )
+    .min(1),
+});
+
+const vanReturnSchema = z.object({
+  customerId: z.string().min(1),
+  productId: z.string().min(1),
+  unit: z.enum(UNITS),
+  quantity: z.coerce.number().int().min(1),
+  condition: z.enum(['Good', 'Damaged', 'Expired']),
+  settlement: z.enum(['Credit Account', 'Cash Refund']),
+  invoiceNumber: z.string().trim().optional(),
+  reason: z.string().trim().optional(),
+});
+
+const tripExpenseSchema = z.object({
+  category: z.enum([
+    'Fuel',
+    'Vehicle Maintenance',
+    'Driver & Rep Allowance',
+    'Tolls & Parking',
+    'General Operating',
+  ]),
+  amount: z.coerce.number().positive(),
+  description: z.string().trim().min(1),
+  paidTo: z.string().trim().min(1),
+  paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Cheque', 'Card']),
+});
+
+const settleSchema = z.object({
+  /** Omit to accept the expected cash (no variance). */
+  cashHandedIn: z.coerce.number().min(0).optional(),
+  endMileage: z.coerce.number().int().min(0).optional(),
+  items: z
+    .array(
+      z.object({
+        vanStockItemId: z.string().min(1),
+        countedGoodBottles: z.coerce.number().int().min(0),
+        damagedOnVanBottles: z.coerce.number().int().min(0).default(0),
+      }),
+    )
+    .default([]),
+  /**
+   * Simple end-of-day count per product: what came back on the lorry.
+   * Everything that left and did not come back is invoiced as that day's sales.
+   */
+  products: z
+    .array(
+      z.object({
+        productId: z.string().min(1),
+        returnedBottles: z.coerce.number().int().min(0),
+        damagedBottles: z.coerce.number().int().min(0).default(0),
+      }),
+    )
+    .default([]),
+  /** Shop the day's sales are billed to; defaults to the walk-in / route customer. */
+  customerId: z.string().optional(),
+  notes: z.string().trim().optional(),
+});
+
+function canManageTrips(actor: AuthenticatedUser): boolean {
+  return (
+    actor.role === 'Admin' ||
+    actor.permissions.includes('*') ||
+    actor.permissions.includes('trips:write')
+  );
+}
+
+/** Cash the crew must hand in: opening float + cash sales − cash refunds − cash expenses. */
+export async function computeTripExpectedCashCents(
+  tx: PrismaTx,
+  tripId: string,
+): Promise<number> {
+  const trip = await tx.routeTrip.findUniqueOrThrow({
+    where: { id: tripId },
+    include: {
+      orders: { select: { orderNumber: true } },
+      returns: { select: { refundAmount: true } },
+      expenses: { select: { amount: true, paymentMethod: true } },
+    },
+  });
+  const orderNumbers = trip.orders.map((o) => o.orderNumber);
+  const cashPayments = orderNumbers.length
+    ? await tx.customerPayment.findMany({
+        where: {
+          reference: { in: orderNumbers },
+          method: 'Cash',
+          status: { not: 'Reversed' },
+        },
+        select: { amount: true },
+      })
+    : [];
+  let cents = toCents(trip.openingCash);
+  for (const p of cashPayments) cents += toCents(p.amount);
+  for (const r of trip.returns) cents -= toCents(r.refundAmount);
+  for (const e of trip.expenses) {
+    if (e.paymentMethod === 'Cash') cents -= toCents(e.amount);
+  }
+  return cents;
+}
+
+@Controller('route-trips')
+export class RouteTripsController {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly pos: PosService,
+  ) {}
+
+  private async getTripOrThrow(tx: PrismaTx, id: string) {
+    const rows = await tx.$queryRaw<{ id: string }[]>`
+      SELECT id FROM \`RouteTrip\` WHERE id = ${id} FOR UPDATE
+    `;
+    if (!rows.length) throw new NotFoundException('Trip not found');
+    return tx.routeTrip.findUniqueOrThrow({
+      where: { id },
+      include: { reps: true, vehicle: true, driver: true },
+    });
+  }
+
+  private assertCrew(
+    trip: { reps: { userId: string }[] },
+    actor: AuthenticatedUser,
+  ) {
+    if (canManageTrips(actor)) return;
+    // No reps assigned → any van-sales rep may sell from this lorry.
+    if (trip.reps.length && !trip.reps.some((r) => r.userId === actor.id)) {
+      throw new ForbiddenException('You are not assigned to this trip.');
+    }
+  }
+
+  // ── Quick-register a sales rep (no login needed) ───────────────────────
+  @RequirePermissions('trips:write')
+  @Post('reps')
+  async createRep(
+    @Body({ schema: quickRepSchema }) body: z.infer<typeof quickRepSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const repPerms = JSON.stringify(['dashboard:view', 'vansales:write']);
+      await tx.role.upsert({
+        where: { name: 'Sales Rep' },
+        update: {},
+        create: {
+          name: 'Sales Rep',
+          description: 'Van sales representative',
+          permissionsJson: repPerms,
+        },
+      });
+      const role = await tx.role.findUniqueOrThrow({ where: { name: 'Sales Rep' } });
+      const email = (
+        body.email ||
+        `rep-${body.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${Date.now().toString(36)}@reps.local`
+      ).toLowerCase();
+      if (await tx.systemUser.findUnique({ where: { email } })) {
+        throw new ConflictException('A user with this email already exists.');
+      }
+      const user = await tx.systemUser.create({
+        data: {
+          name: body.name,
+          email,
+          passwordHash: null,
+          role: role.name,
+          status: 'Active',
+          lastLogin: 'Never logged in',
+          permissionsJson: role.permissionsJson,
+          mustChangePassword: false,
+        },
+      });
+      await recordActivity(tx, actor, 'Van Sales', 'Registered Rep', body.name);
+      return { ok: true, message: `Rep ${body.name} registered.`, rep: { id: user.id, name: user.name } };
+    });
+  }
+
+  // ── Plan ────────────────────────────────────────────────────────────────
+  @RequirePermissions('trips:write')
+  @Post()
+  async create(
+    @Body({ schema: createTripSchema }) body: z.infer<typeof createTripSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const vehicle = await tx.vehicle.findUnique({
+        where: { id: body.vehicleId },
+      });
+      if (!vehicle) throw new NotFoundException('Vehicle not found');
+      if (vehicle.status === 'In Maintenance') {
+        throw new BadRequestException(
+          `${vehicle.registrationNumber} is in maintenance.`,
+        );
+      }
+      const driver = await tx.driver.findUnique({
+        where: { id: body.driverId },
+      });
+      if (!driver) throw new NotFoundException('Driver not found');
+      if (driver.status === 'Off Duty') {
+        throw new BadRequestException(`${driver.name} is off duty.`);
+      }
+
+      const clash = await tx.routeTrip.findFirst({
+        where: {
+          status: { in: OPEN_TRIP_STATUSES },
+          OR: [{ vehicleId: vehicle.id }, { driverId: driver.id }],
+        },
+      });
+      if (clash) {
+        throw new ConflictException(
+          `${clash.tripNumber} is still open for this vehicle or driver. Settle or cancel it first.`,
+        );
+      }
+
+      const repIds = Array.from(new Set(body.repIds));
+      const reps = repIds.length
+        ? await tx.systemUser.findMany({
+            where: { id: { in: repIds }, status: 'Active' },
+            select: { id: true, name: true },
+          })
+        : [];
+      if (reps.length !== repIds.length) {
+        throw new BadRequestException('One or more sales reps are invalid.');
+      }
+
+      const year = new Date().getFullYear();
+      const tripNumber = await nextDocNumber(tx, `TRP-${year}`, `TRP-${year}`, 4);
+      const trip = await tx.routeTrip.create({
+        data: {
+          tripNumber,
+          tripDate: body.tripDate,
+          routeName: body.routeName || 'Daily Route',
+          vehicleId: vehicle.id,
+          driverId: driver.id,
+          openingCash: fromCents(toCents(body.openingCash)),
+          startMileage: body.startMileage ?? vehicle.mileageKm,
+          notes: body.notes || null,
+          createdBy: actor.name,
+          reps: {
+            create: reps.map((r) => ({ userId: r.id, userName: r.name })),
+          },
+        },
+      });
+      await recordActivity(
+        tx,
+        actor,
+        'Van Sales',
+        'Planned Trip',
+        `${tripNumber} — ${vehicle.registrationNumber} / ${driver.name}${reps.length ? ` / ${reps.map((r) => r.name).join(', ')}` : ''}`,
+      );
+      if (body.items.length) {
+        const loaded = await this.loadInTx(tx, trip.id, body.items, actor);
+        return { ...loaded, tripId: trip.id };
+      }
+      return { ok: true, message: `${tripNumber} planned.`, tripId: trip.id };
+    });
+  }
+
+  // ── Issue stock to the lorry (also used for top-ups) ───────────────────
+  @RequirePermissions('trips:write')
+  @Post(':id/load')
+  async load(
+    @Param('id') id: string,
+    @Body({ schema: loadSchema }) body: z.infer<typeof loadSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction((tx) =>
+      this.loadInTx(tx, id, body.items, actor),
+    );
+  }
+
+  private async loadInTx(
+    tx: PrismaTx,
+    id: string,
+    items: z.infer<typeof loadItemSchema>[],
+    actor: AuthenticatedUser,
+  ) {
+    {
+      const trip = await this.getTripOrThrow(tx, id);
+      if (!['Planned', 'Loaded', 'On Route'].includes(trip.status)) {
+        throw new BadRequestException(
+          `Cannot load stock on a ${trip.status} trip.`,
+        );
+      }
+      const settings = await tx.systemSetting.findUnique({
+        where: { id: 'default' },
+      });
+      const useFefo = settings?.fefoEnabled ?? true;
+
+      // Capacity check (in full-case equivalents)
+      const existing = await tx.vanStockItem.findMany({
+        where: { tripId: id },
+        include: { product: { select: { bottlesPerCase: true } } },
+      });
+      let casesOnBoard = existing.reduce(
+        (s, r) =>
+          s +
+          Math.max(0, vanAvailableBottles(r)) /
+            Math.max(1, r.product.bottlesPerCase),
+        0,
+      );
+
+      let totalBottles = 0;
+      for (const line of items) {
+        const prod = await tx.product.findUnique({
+          where: { id: line.productId },
+        });
+        if (!prod) throw new NotFoundException('Product not found');
+        if (!prod.active) {
+          throw new BadRequestException(`${prod.name} is inactive.`);
+        }
+        const bottles = toBottles(prod, line.unit, line.quantity);
+        casesOnBoard += bottles / Math.max(1, prod.bottlesPerCase);
+        if (casesOnBoard > trip.vehicle.capacityCases + 1e-9) {
+          throw new BadRequestException(
+            `Load exceeds ${trip.vehicle.registrationNumber} capacity of ${trip.vehicle.capacityCases} cases.`,
+          );
+        }
+
+        const allocations = await allocateFefoBatches(
+          tx,
+          prod.id,
+          bottles,
+          'deduct_direct',
+          { strict: true, useFefo },
+        );
+        for (const alloc of allocations) {
+          const batch = await tx.inventoryBatch.findUniqueOrThrow({
+            where: { id: alloc.batchId },
+            select: { unitCostPerBottle: true },
+          });
+          await tx.vanStockItem.upsert({
+            where: { tripId_batchId: { tripId: id, batchId: alloc.batchId } },
+            update: { loadedBottles: { increment: alloc.bottles } },
+            create: {
+              tripId: id,
+              productId: prod.id,
+              batchId: alloc.batchId,
+              loadedBottles: alloc.bottles,
+              unitCostPerBottle: batch.unitCostPerBottle,
+            },
+          });
+          await tx.stockMovement.create({
+            data: {
+              timestamp: nowTimestamp(),
+              productId: prod.id,
+              batchId: alloc.batchId,
+              type: 'VAN_LOAD',
+              quantityBottles: -alloc.bottles,
+              reference: trip.tripNumber,
+              note: `Issued to lorry ${trip.vehicle.registrationNumber} (${alloc.bottles} ea)`,
+              performedBy: actor.name,
+            },
+          });
+        }
+        totalBottles += bottles;
+      }
+
+      if (trip.status === 'Planned' || trip.status === 'Loaded') {
+        // Simple flow: once stock is issued the lorry is out selling.
+        const now = nowTimestamp();
+        await tx.routeTrip.update({
+          where: { id },
+          data: {
+            status: 'On Route',
+            loadedAt: trip.loadedAt ?? now,
+            departedAt: now,
+          },
+        });
+        await tx.vehicle.update({
+          where: { id: trip.vehicleId },
+          data: { status: 'On Route' },
+        });
+        await tx.driver.update({
+          where: { id: trip.driverId },
+          data: { status: 'On Route' },
+        });
+      }
+      await recordActivity(
+        tx,
+        actor,
+        'Van Sales',
+        trip.status === 'Planned' ? 'Loaded Lorry' : 'Topped Up Lorry',
+        `${trip.tripNumber} — ${totalBottles} ea issued to ${trip.vehicle.registrationNumber}`,
+      );
+      return {
+        ok: true,
+        message: `Stock issued to ${trip.vehicle.registrationNumber} and deducted from inventory.`,
+      };
+    }
+  }
+
+  // ── Status moves ───────────────────────────────────────────────────────
+  @RequirePermissions('trips:write')
+  @Post(':id/depart')
+  async depart(
+    @Param('id') id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      if (trip.status !== 'Loaded') {
+        throw new BadRequestException('Load the lorry before departure.');
+      }
+      await tx.routeTrip.update({
+        where: { id },
+        data: { status: 'On Route', departedAt: nowTimestamp() },
+      });
+      await tx.vehicle.update({
+        where: { id: trip.vehicleId },
+        data: { status: 'On Route' },
+      });
+      await tx.driver.update({
+        where: { id: trip.driverId },
+        data: { status: 'On Route' },
+      });
+      await recordActivity(tx, actor, 'Van Sales', 'Trip Departed', trip.tripNumber);
+      return { ok: true, message: `${trip.tripNumber} is on route.` };
+    });
+  }
+
+  @RequirePermissions('trips:write')
+  @Post(':id/return')
+  async markReturned(
+    @Param('id') id: string,
+    @Body({ schema: returnTripSchema }) body: z.infer<typeof returnTripSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      if (!VAN_SELLING_STATUSES.includes(trip.status as never)) {
+        throw new BadRequestException(
+          `Cannot mark a ${trip.status} trip as returned.`,
+        );
+      }
+      if (
+        body.endMileage !== undefined &&
+        trip.startMileage !== null &&
+        body.endMileage < trip.startMileage
+      ) {
+        throw new BadRequestException(
+          'End mileage cannot be less than start mileage.',
+        );
+      }
+      await tx.routeTrip.update({
+        where: { id },
+        data: {
+          status: 'Returned',
+          returnedAt: nowTimestamp(),
+          endMileage: body.endMileage ?? null,
+        },
+      });
+      await tx.vehicle.update({
+        where: { id: trip.vehicleId },
+        data: {
+          status: 'Operational',
+          ...(body.endMileage !== undefined &&
+          body.endMileage > trip.vehicle.mileageKm
+            ? { mileageKm: body.endMileage }
+            : {}),
+        },
+      });
+      await tx.driver.update({
+        where: { id: trip.driverId },
+        data: { status: 'Available' },
+      });
+      await recordActivity(tx, actor, 'Van Sales', 'Trip Returned', trip.tripNumber);
+      return {
+        ok: true,
+        message: `${trip.tripNumber} returned — ready for settlement.`,
+      };
+    });
+  }
+
+  @RequirePermissions('trips:write')
+  @Post(':id/cancel')
+  async cancel(
+    @Param('id') id: string,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      if (!['Planned', 'Loaded'].includes(trip.status)) {
+        throw new BadRequestException(
+          'Only planned or loaded (not departed) trips can be cancelled.',
+        );
+      }
+      const salesCount = await tx.salesOrder.count({ where: { tripId: id } });
+      if (salesCount > 0) {
+        throw new BadRequestException('Trip already has sales; settle it instead.');
+      }
+      const rows = await tx.vanStockItem.findMany({ where: { tripId: id } });
+      for (const r of rows) {
+        if (r.loadedBottles <= 0) continue;
+        await tx.inventoryBatch.update({
+          where: { id: r.batchId },
+          data: { onHandBottles: { increment: r.loadedBottles } },
+        });
+        await tx.stockMovement.create({
+          data: {
+            timestamp: nowTimestamp(),
+            productId: r.productId,
+            batchId: r.batchId,
+            type: 'VAN_RETURN',
+            quantityBottles: r.loadedBottles,
+            reference: trip.tripNumber,
+            note: 'Trip cancelled — stock returned from lorry',
+            performedBy: actor.name,
+          },
+        });
+      }
+      await tx.vanStockItem.deleteMany({ where: { tripId: id } });
+      await tx.routeTrip.update({
+        where: { id },
+        data: { status: 'Cancelled' },
+      });
+      await recordActivity(tx, actor, 'Van Sales', 'Cancelled Trip', trip.tripNumber);
+      return { ok: true, message: `${trip.tripNumber} cancelled.` };
+    });
+  }
+
+  // ── Rep actions on route ───────────────────────────────────────────────
+  @RequirePermissions('vansales:write')
+  @Post(':id/sales')
+  async sell(
+    @Param('id') id: string,
+    @Body({ schema: vanSaleSchema }) body: z.infer<typeof vanSaleSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      this.assertCrew(trip, actor);
+      if (!VAN_SELLING_STATUSES.includes(trip.status as never)) {
+        throw new BadRequestException(
+          `Sales are only allowed while the lorry is loaded or on route (now ${trip.status}).`,
+        );
+      }
+      return this.pos.checkoutInTx(tx, { ...body, reference: undefined }, actor, {
+        tripId: trip.id,
+        tripNumber: trip.tripNumber,
+        vehicleLabel: trip.vehicle.registrationNumber,
+      });
+    });
+  }
+
+  @RequirePermissions('vansales:write')
+  @Post(':id/returns')
+  async customerReturn(
+    @Param('id') id: string,
+    @Body({ schema: vanReturnSchema }) body: z.infer<typeof vanReturnSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      this.assertCrew(trip, actor);
+      if (!VAN_SELLING_STATUSES.includes(trip.status as never)) {
+        throw new BadRequestException(
+          `Returns can only be taken while on route (now ${trip.status}).`,
+        );
+      }
+      const customer = await tx.customer.findUnique({
+        where: { id: body.customerId },
+      });
+      if (!customer) throw new NotFoundException('Customer not found');
+      const prod = await tx.product.findUnique({ where: { id: body.productId } });
+      if (!prod) throw new NotFoundException('Product not found');
+
+      const bottles = toBottles(prod, body.unit, body.quantity);
+      const contract = await tx.customerProductPrice.findFirst({
+        where: { customerId: customer.id, productId: prod.id },
+      });
+      const unitCents = resolveProductUnitPriceCents(
+        prod,
+        body.unit,
+        contract ? toNumber(contract.casePrice) : undefined,
+      );
+      const grossCents = unitCents * body.quantity;
+      const valueCents =
+        grossCents -
+        percentOfCents(grossCents, toNumber(customer.customDiscountPct));
+
+      // Put it on the lorry against a batch of that product
+      const vanRow = await tx.vanStockItem.findFirst({
+        where: { tripId: id, productId: prod.id },
+        orderBy: { batch: { expiryDate: 'asc' } },
+      });
+      const batchId =
+        vanRow?.batchId ??
+        (
+          await tx.inventoryBatch.findFirst({
+            where: { productId: prod.id },
+            orderBy: { receivedDate: 'desc' },
+          })
+        )?.id;
+      if (!batchId) {
+        throw new BadRequestException(
+          `No inventory batch exists for ${prod.name} to return into.`,
+        );
+      }
+      const goodCondition = body.condition === 'Good';
+      const batch = await tx.inventoryBatch.findUniqueOrThrow({
+        where: { id: batchId },
+        select: { unitCostPerBottle: true },
+      });
+      await tx.vanStockItem.upsert({
+        where: { tripId_batchId: { tripId: id, batchId } },
+        update: goodCondition
+          ? { returnGoodBottles: { increment: bottles } }
+          : { returnDamagedBottles: { increment: bottles } },
+        create: {
+          tripId: id,
+          productId: prod.id,
+          batchId,
+          unitCostPerBottle: batch.unitCostPerBottle,
+          returnGoodBottles: goodCondition ? bottles : 0,
+          returnDamagedBottles: goodCondition ? 0 : bottles,
+        },
+      });
+
+      const isRefund = body.settlement === 'Cash Refund';
+      if (!isRefund) {
+        const arCents = toCents(customer.outstandingBalance);
+        const applied = Math.min(arCents, valueCents);
+        const excess = valueCents - applied;
+        await tx.customer.update({
+          where: { id: customer.id },
+          data: {
+            outstandingBalance: fromCents(arCents - applied),
+            ...(excess > 0
+              ? { creditBalance: { increment: fromCents(excess) } }
+              : {}),
+          },
+        });
+      }
+
+      const year = new Date().getFullYear();
+      const returnNumber = await nextDocNumber(tx, `RET-${year}`, `RET-${year}`, 3);
+      await tx.returnRecord.create({
+        data: {
+          returnNumber,
+          kind: 'Customer Return',
+          partyId: customer.id,
+          referenceNumber: body.invoiceNumber || trip.tripNumber,
+          date: todayIso(),
+          productId: prod.id,
+          batchId,
+          unit: body.unit,
+          quantity: body.quantity,
+          condition: body.condition,
+          reason: body.reason || null,
+          restockable: goodCondition,
+          resolution: 'Pending Review',
+          creditAmount: isRefund ? 0 : fromCents(valueCents),
+          refundAmount: isRefund ? fromCents(valueCents) : 0,
+          tripId: id,
+          notes: `Collected on van ${trip.vehicle.registrationNumber} (${trip.tripNumber})`,
+        },
+      });
+      await recordActivity(
+        tx,
+        actor,
+        'Van Sales',
+        'Van Return',
+        `${returnNumber} on ${trip.tripNumber}: ${body.quantity} ${body.unit} ${prod.name} (${body.condition}) from ${customer.name} — LKR ${fromCents(valueCents).toLocaleString()} ${body.settlement}`,
+      );
+      return {
+        ok: true,
+        message: `${returnNumber} recorded (LKR ${fromCents(valueCents).toLocaleString()} ${isRefund ? 'refunded in cash' : 'credited'}).`,
+      };
+    });
+  }
+
+  @RequirePermissions('vansales:write')
+  @Post(':id/expenses')
+  async addExpense(
+    @Param('id') id: string,
+    @Body({ schema: tripExpenseSchema }) body: z.infer<typeof tripExpenseSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      this.assertCrew(trip, actor);
+      if (['Settled', 'Cancelled'].includes(trip.status)) {
+        throw new BadRequestException(`Trip is ${trip.status}.`);
+      }
+      const amount = fromCents(toCents(body.amount));
+      await tx.expenseRecord.create({
+        data: {
+          date: trip.tripDate,
+          category: body.category,
+          description: `${body.description} (${trip.tripNumber})`,
+          amount,
+          paidTo: body.paidTo,
+          paymentMethod: body.paymentMethod,
+          vehicleId: trip.vehicleId,
+          tripId: id,
+        },
+      });
+      if (body.category === 'Fuel' || body.category === 'Vehicle Maintenance') {
+        await tx.vehicle.update({
+          where: { id: trip.vehicleId },
+          data:
+            body.category === 'Fuel'
+              ? { monthlyFuelCost: { increment: amount } }
+              : { monthlyMaintenanceCost: { increment: amount } },
+        });
+      }
+      await recordActivity(
+        tx,
+        actor,
+        'Van Sales',
+        'Trip Expense',
+        `${trip.tripNumber} ${body.category}: LKR ${amount.toLocaleString()}`,
+      );
+      return { ok: true, message: `${body.category} expense recorded.` };
+    });
+  }
+
+  // ── End-of-day settlement: count stock, restock, reconcile cash ────────
+  @RequirePermissions('trips:settle')
+  @Post(':id/settle')
+  async settle(
+    @Param('id') id: string,
+    @Body({ schema: settleSchema }) body: z.infer<typeof settleSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      if (!['Loaded', 'On Route', 'Returned'].includes(trip.status)) {
+        throw new BadRequestException(`Trip is already ${trip.status}.`);
+      }
+      if (trip.status !== 'Returned') {
+        if (
+          body.endMileage !== undefined &&
+          trip.startMileage !== null &&
+          body.endMileage < trip.startMileage
+        ) {
+          throw new BadRequestException(
+            'End mileage cannot be less than start mileage.',
+          );
+        }
+        await tx.routeTrip.update({
+          where: { id },
+          data: { returnedAt: nowTimestamp(), endMileage: body.endMileage ?? null },
+        });
+        await tx.vehicle.update({
+          where: { id: trip.vehicleId },
+          data: {
+            status: 'Operational',
+            ...(body.endMileage !== undefined &&
+            body.endMileage > trip.vehicle.mileageKm
+              ? { mileageKm: body.endMileage }
+              : {}),
+          },
+        });
+        await tx.driver.update({
+          where: { id: trip.driverId },
+          data: { status: 'Available' },
+        });
+      }
+      // ── Per-product count: unreturned stock = sold → one invoice for the day ──
+      let daySale: { orderNumber: string; invoiceNumber: string; totalAmount: number } | null = null;
+      const derivedCounts: z.infer<typeof settleSchema>['items'] = [];
+      if (body.products.length) {
+        const before = await tx.vanStockItem.findMany({ where: { tripId: id } });
+        const saleItems: { productId: string; unit: 'Case' | 'Bottle'; quantity: number }[] = [];
+        for (const line of body.products) {
+          const prod = await tx.product.findUnique({ where: { id: line.productId } });
+          if (!prod) throw new NotFoundException('Product not found');
+          const onLorry = before
+            .filter((r) => r.productId === line.productId)
+            .reduce((sum, r) => sum + Math.max(0, vanAvailableBottles(r)), 0);
+          const back = line.returnedBottles + line.damagedBottles;
+          if (back > onLorry) {
+            throw new BadRequestException(
+              `${prod.name}: ${back} bottles counted but only ${onLorry} were on the lorry.`,
+            );
+          }
+          const sold = onLorry - back;
+          if (sold <= 0) continue;
+          const bpc = Math.max(1, prod.bottlesPerCase);
+          const cases = Math.floor(sold / bpc);
+          const loose = sold % bpc;
+          if (cases > 0) saleItems.push({ productId: prod.id, unit: 'Case', quantity: cases });
+          if (loose > 0) saleItems.push({ productId: prod.id, unit: 'Bottle', quantity: loose });
+        }
+        if (saleItems.length) {
+          const res = await this.pos.checkoutInTx(
+            tx,
+            {
+              customerId: body.customerId || undefined,
+              paymentMethod: 'Cash',
+              notes: `Route sales ${trip.tripDate} — ${trip.vehicle.registrationNumber} (${trip.tripNumber})`,
+              items: saleItems,
+            },
+            actor,
+            {
+              tripId: trip.id,
+              tripNumber: trip.tripNumber,
+              vehicleLabel: trip.vehicle.registrationNumber,
+            },
+          );
+          daySale = {
+            orderNumber: res.orderNumber,
+            invoiceNumber: res.invoiceNumber,
+            totalAmount: res.totalAmount,
+          };
+        }
+        // Spread what came back over the lorry's batch rows (oldest expiry first).
+        const after = await tx.vanStockItem.findMany({
+          where: { tripId: id },
+          orderBy: { batch: { expiryDate: 'asc' } },
+        });
+        for (const line of body.products) {
+          let good = line.returnedBottles;
+          let dmg = line.damagedBottles;
+          for (const r of after.filter((x) => x.productId === line.productId)) {
+            const avail = Math.max(0, vanAvailableBottles(r));
+            const g = Math.min(good, avail);
+            const d = Math.min(dmg, avail - g);
+            good -= g;
+            dmg -= d;
+            derivedCounts.push({ vanStockItemId: r.id, countedGoodBottles: g, damagedOnVanBottles: d });
+          }
+        }
+      }
+
+      const rows = await tx.vanStockItem.findMany({
+        where: { tripId: id },
+        include: { product: { select: { name: true } } },
+      });
+      const counts = new Map(
+        [...body.items, ...derivedCounts].map((i) => [i.vanStockItemId, i]),
+      );
+      for (const key of counts.keys()) {
+        if (!rows.some((r) => r.id === key)) {
+          throw new BadRequestException('Unknown van stock line in settlement.');
+        }
+      }
+
+      let restocked = 0;
+      let damaged = 0;
+      let shortage = 0;
+      let shortageCostCents = 0;
+      for (const r of rows) {
+        const expected = Math.max(0, vanAvailableBottles(r));
+        const c = counts.get(r.id);
+        const counted = c ? c.countedGoodBottles : expected;
+        const damagedOnVan = c ? c.damagedOnVanBottles : 0;
+        if (counted + damagedOnVan > expected) {
+          throw new BadRequestException(
+            `${r.product.name}: counted ${counted + damagedOnVan} ea but only ${expected} ea should be on the lorry.`,
+          );
+        }
+        const short = expected - counted - damagedOnVan;
+        const damagedTotal = damagedOnVan + r.returnDamagedBottles;
+
+        if (counted > 0 || damagedTotal > 0) {
+          await tx.inventoryBatch.update({
+            where: { id: r.batchId },
+            data: {
+              onHandBottles: { increment: counted },
+              damagedBottles: { increment: damagedTotal },
+            },
+          });
+        }
+        if (counted > 0) {
+          await tx.stockMovement.create({
+            data: {
+              timestamp: nowTimestamp(),
+              productId: r.productId,
+              batchId: r.batchId,
+              type: 'VAN_RETURN',
+              quantityBottles: counted,
+              reference: trip.tripNumber,
+              note: `Restocked from lorry ${trip.vehicle.registrationNumber}`,
+              performedBy: actor.name,
+            },
+          });
+        }
+        if (damagedTotal > 0) {
+          await tx.stockMovement.create({
+            data: {
+              timestamp: nowTimestamp(),
+              productId: r.productId,
+              batchId: r.batchId,
+              type: 'VAN_DAMAGE',
+              quantityBottles: 0,
+              reference: trip.tripNumber,
+              note: `${damagedTotal} ea damaged/expired from lorry moved to damaged stock`,
+              performedBy: actor.name,
+            },
+          });
+        }
+        if (short > 0) {
+          await tx.stockMovement.create({
+            data: {
+              timestamp: nowTimestamp(),
+              productId: r.productId,
+              batchId: r.batchId,
+              type: 'VAN_SHORTAGE',
+              quantityBottles: 0,
+              reference: trip.tripNumber,
+              note: `${short} ea missing from lorry at settlement`,
+              performedBy: actor.name,
+            },
+          });
+        }
+        await tx.vanStockItem.update({
+          where: { id: r.id },
+          data: {
+            countedGoodBottles: counted,
+            damagedOnVanBottles: damagedOnVan,
+            shortageBottles: short,
+          },
+        });
+        restocked += counted;
+        damaged += damagedTotal;
+        shortage += short;
+        shortageCostCents += short * toCents(r.unitCostPerBottle);
+      }
+
+      await tx.returnRecord.updateMany({
+        where: { tripId: id, resolution: 'Pending Review', restockable: true },
+        data: { resolution: 'Restocked' },
+      });
+      await tx.returnRecord.updateMany({
+        where: { tripId: id, resolution: 'Pending Review', restockable: false },
+        data: { resolution: 'Written Off' },
+      });
+
+      const expectedCashCents = await computeTripExpectedCashCents(tx, id);
+      const handedInCents =
+        body.cashHandedIn === undefined
+          ? expectedCashCents
+          : toCents(body.cashHandedIn);
+      const varianceCents = handedInCents - expectedCashCents;
+
+      await tx.routeTrip.update({
+        where: { id },
+        data: {
+          status: 'Settled',
+          settledAt: nowTimestamp(),
+          settledBy: actor.name,
+          cashHandedIn: fromCents(handedInCents),
+          cashVariance: fromCents(varianceCents),
+          notes: body.notes
+            ? [trip.notes, `Settlement: ${body.notes}`].filter(Boolean).join('\n')
+            : trip.notes,
+        },
+      });
+      await recordActivity(
+        tx,
+        actor,
+        'Van Sales',
+        'Settled Trip',
+        `${trip.tripNumber}: restocked ${restocked} ea, damaged ${damaged} ea, shortage ${shortage} ea (LKR ${fromCents(shortageCostCents).toLocaleString()}), cash variance LKR ${fromCents(varianceCents).toLocaleString()}`,
+      );
+      return {
+        ok: true,
+        sale: daySale,
+        message: `${trip.vehicle.registrationNumber} day closed.${daySale ? ` Sales ${daySale.invoiceNumber}: LKR ${daySale.totalAmount.toLocaleString()}.` : ''} Restocked ${restocked} ea${shortage ? `, shortage ${shortage} ea` : ''}${varianceCents ? `, cash variance LKR ${fromCents(varianceCents).toLocaleString()}` : ''}.`,
+      };
+    });
+  }
+}
+
+@Module({
+  imports: [PosModule],
+  controllers: [RouteTripsController],
+})
+export class RouteTripsModule {}

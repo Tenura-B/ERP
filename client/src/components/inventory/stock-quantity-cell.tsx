@@ -32,13 +32,13 @@ export function StockQuantityCell({
 
   if (unitMode === "cases") {
     return (
-      <div className="text-right tabular-nums">
+      <div className="text-right tabular-nums whitespace-nowrap">
         <p className={cn("font-semibold", primaryTone)}>
           {formatNumber(fullCases)} cs
-          {looseBottles > 0 ? ` + ${looseBottles} btl` : ""}
+          {looseBottles > 0 ? ` + ${looseBottles} ea` : ""}
         </p>
         <p className="text-[11px] text-slate-400">
-          {bottlesPerCase} btl/case
+          {bottlesPerCase} ea/case
         </p>
       </div>
     );
@@ -46,9 +46,9 @@ export function StockQuantityCell({
 
   if (unitMode === "bottles") {
     return (
-      <div className="text-right tabular-nums">
+      <div className="text-right tabular-nums whitespace-nowrap">
         <p className={cn("font-semibold", primaryTone)}>
-          {formatNumber(totalBottles)} btl
+          {formatNumber(totalBottles)} ea
         </p>
         <p className="text-[11px] text-slate-400">
           {formatNumber(fullCases)} full cs
@@ -58,10 +58,10 @@ export function StockQuantityCell({
   }
 
   return (
-    <div className="text-right tabular-nums">
+    <div className="text-right tabular-nums whitespace-nowrap">
       <p className={cn("font-semibold", primaryTone)}>
         {formatNumber(fullCases)} cs
-        {looseBottles > 0 ? ` + ${looseBottles} btl` : ""}
+        {looseBottles > 0 ? ` + ${looseBottles} ea` : ""}
       </p>
       <p className="text-[11px] text-slate-400">
         {formatNumber(totalBottles)} bottles

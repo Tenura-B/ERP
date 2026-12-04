@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { CreditCard, Plus, Printer, RotateCcw, Wallet } from "lucide-react";
+import { CreditCard, Download, Plus, Printer, RotateCcw, Search, Wallet } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import type {
   CustomerPayment,
@@ -18,6 +18,9 @@ import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
+import { SamsonsInvoiceDocument } from "@/components/invoices/samsons-invoice-document";
+import { buildPaymentReceiptDocData } from "@/lib/samsons-invoice-mapper";
+import { downloadSamsonsInvoicePdf } from "@/lib/samsons-invoice-pdf";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 export function PaymentsView() {
@@ -37,6 +40,7 @@ export function PaymentsView() {
   const [custModalOpen, setCustModalOpen] = React.useState(false);
   const [supModalOpen, setSupModalOpen] = React.useState(false);
   const [receipt, setReceipt] = React.useState<CustomerPayment | null>(null);
+  const [exportingPdf, setExportingPdf] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{
     ok: boolean;
     message: string;
@@ -46,12 +50,23 @@ export function PaymentsView() {
 
   // Customer Payment Form (clean empty defaults)
   const [customerId, setCustomerId] = React.useState("");
+  const [paymentType, setPaymentType] = React.useState<"Payment" | "Refund">(
+    "Payment"
+  );
   const [method, setMethod] = React.useState<PaymentMethod>("Cash");
   const [amount, setAmount] = React.useState("");
   const [reference, setReference] = React.useState("");
   const [allocations, setAllocations] = React.useState<Record<string, number>>(
     {}
   );
+
+  // Filters & Reversal Confirmation
+  const [search, setSearch] = React.useState("");
+  const [methodFilter, setMethodFilter] = React.useState("All");
+  const [statusFilter, setStatusFilter] = React.useState("All");
+  const [reverseTarget, setReverseTarget] =
+    React.useState<CustomerPayment | null>(null);
+  const [reverseReason, setReverseReason] = React.useState("");
 
   // Supplier Payment Form
   const [supplierInvId, setSupplierInvId] = React.useState("");
@@ -139,18 +154,23 @@ export function PaymentsView() {
       return;
     }
 
-    const allocList = Object.entries(allocations)
-      .filter(([, amt]) => amt > 0)
-      .map(([invoiceId, amt]) => ({ invoiceId, amount: amt }));
+    const allocList =
+      paymentType === "Refund"
+        ? []
+        : Object.entries(allocations)
+            .filter(([, amt]) => amt > 0)
+            .map(([invoiceId, amt]) => ({ invoiceId, amount: amt }));
 
     setSubmitting(true);
     try {
       const res = await recordCustomerPayment({
         customerId,
         method,
+        type: paymentType,
         amount: numericAmount,
         allocations: allocList,
         reference: reference.trim() || undefined,
+        idempotencyKey: `pay-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       });
       if (res.ok) {
         setFeedback(res);
@@ -202,8 +222,26 @@ export function PaymentsView() {
   };
 
   const postedCustomerPayments = state.customerPayments.filter(
-    (p) => p.status !== "Reversed"
+    (p) => p.status !== "Reversed" && p.type !== "Refund"
   );
+  const filteredCustomerPayments = React.useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return state.customerPayments.filter((p) => {
+      if (methodFilter !== "All" && p.method !== methodFilter) return false;
+      if (statusFilter !== "All" && (p.status ?? "Posted") !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const custName =
+        state.customers.find((c) => c.id === p.customerId)?.name ?? "";
+      return (
+        p.receiptNumber.toLowerCase().includes(q) ||
+        custName.toLowerCase().includes(q) ||
+        (p.reference?.toLowerCase().includes(q) ?? false)
+      );
+    });
+  }, [state.customerPayments, state.customers, methodFilter, statusFilter, search]);
+
   const totalCollected = postedCustomerPayments.reduce(
     (s, p) => s + p.amount,
     0
@@ -267,10 +305,11 @@ export function PaymentsView() {
       key: "amount",
       header: "Amount",
       align: "right",
+      className: "pr-6",
       sortValue: (p) => p.amount,
       cell: (p) => (
         <span
-          className={`font-semibold tabular-nums ${
+          className={`font-semibold tabular-nums whitespace-nowrap ${
             p.status === "Reversed"
               ? "text-slate-400 line-through"
               : "text-emerald-700"
@@ -284,26 +323,23 @@ export function PaymentsView() {
       key: "actions",
       header: "",
       align: "right",
+      className: "pl-4",
       cell: (p) => (
-        <div className="flex items-center justify-end gap-1.5">
+        <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
           <Button size="sm" variant="outline" onClick={() => setReceipt(p)}>
             <Printer className="h-3.5 w-3.5" />
-            Receipt
+            Receipt / PDF
           </Button>
           {canWrite && p.status !== "Reversed" && (
             <Button
               size="sm"
               variant="ghost"
               disabled={submitting}
-              onClick={async () => {
-                setSubmitting(true);
-                try {
-                  setFeedback(await reverseCustomerPayment(p.id));
-                } finally {
-                  setSubmitting(false);
-                }
+              onClick={() => {
+                setReverseReason("");
+                setReverseTarget(p);
               }}
-              title="Reverse erroneous payment"
+              title="Controlled payment reversal"
             >
               <RotateCcw className="h-3.5 w-3.5 text-rose-500" />
             </Button>
@@ -563,6 +599,7 @@ export function PaymentsView() {
               <Button
                 onClick={() => {
                   setFormError(null);
+                  setPaymentType("Payment");
                   setCustomerId("");
                   setAmount("");
                   setReference("");
@@ -651,11 +688,88 @@ export function PaymentsView() {
           />
 
           {tab === "customer" && (
-            <DataTable
-              data={state.customerPayments}
-              columns={customerColumns}
-              keyExtractor={(p) => p.id}
-            />
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+                <div className="relative sm:col-span-2">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <Input
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Search receipt #, customer, or reference..."
+                    className="pl-9"
+                  />
+                </div>
+                <Select
+                  value={methodFilter}
+                  onChange={(e) => setMethodFilter(e.target.value)}
+                >
+                  <option value="All">All Methods</option>
+                  <option value="Cash">Cash</option>
+                  <option value="Bank Transfer">Bank Transfer</option>
+                  <option value="Card">Card</option>
+                  <option value="Cheque">Cheque</option>
+                  <option value="Online Payment">Online Payment</option>
+                  <option value="Customer Credit">Customer Credit</option>
+                </Select>
+                <div className="flex gap-2">
+                  <Select
+                    value={statusFilter}
+                    onChange={(e) => setStatusFilter(e.target.value)}
+                  >
+                    <option value="All">All Statuses</option>
+                    <option value="Posted">Posted</option>
+                    <option value="Reversed">Reversed</option>
+                  </Select>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const headers = [
+                        "Receipt",
+                        "Type",
+                        "Customer",
+                        "Date",
+                        "Method",
+                        "Amount",
+                        "Status",
+                        "Reference",
+                      ];
+                      const rows = filteredCustomerPayments.map((p) =>
+                        [
+                          p.receiptNumber,
+                          p.type ?? "Payment",
+                          state.customers.find((c) => c.id === p.customerId)
+                            ?.name ?? p.customerId,
+                          p.date,
+                          p.method,
+                          p.amount,
+                          p.status ?? "Posted",
+                          p.reference ?? "",
+                        ].join(",")
+                      );
+                      const blob = new Blob(
+                        [[headers.join(","), ...rows].join("\n")],
+                        { type: "text/csv;charset=utf-8;" }
+                      );
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement("a");
+                      a.href = url;
+                      a.download = `drinkflow-payments-${new Date().toISOString().slice(0, 10)}.csv`;
+                      a.click();
+                      URL.revokeObjectURL(url);
+                    }}
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              </div>
+              <DataTable
+                data={filteredCustomerPayments}
+                columns={customerColumns}
+                keyExtractor={(p) => p.id}
+              />
+            </div>
           )}
           {tab === "supplier" && (
             <DataTable
@@ -698,6 +812,19 @@ export function PaymentsView() {
           )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
+              <Label>Transaction Type</Label>
+              <Select
+                value={paymentType}
+                onChange={(e) => {
+                  setPaymentType(e.target.value as "Payment" | "Refund");
+                  setAllocations({});
+                }}
+              >
+                <option value="Payment">Customer Payment / Advance</option>
+                <option value="Refund">Refund from Credit Balance</option>
+              </Select>
+            </div>
+            <div>
               <Label>Customer *</Label>
               <Select
                 required
@@ -711,7 +838,11 @@ export function PaymentsView() {
                 <option value="">Select customer...</option>
                 {state.customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} (Due: {formatCurrency(c.outstandingBalance)})
+                    {c.name} (Due: {formatCurrency(c.outstandingBalance)}
+                    {(c.creditBalance ?? 0) > 0
+                      ? ` · Cr: ${formatCurrency(c.creditBalance ?? 0)}`
+                      : ""}
+                    )
                   </option>
                 ))}
               </Select>
@@ -724,28 +855,36 @@ export function PaymentsView() {
               >
                 <option value="Cash">Cash</option>
                 <option value="Bank Transfer">Bank Transfer</option>
-                <option value="Cheque">Cheque</option>
                 <option value="Card">Card</option>
+                <option value="Cheque">Cheque</option>
+                <option value="Online Payment">Online Payment</option>
+                {paymentType === "Payment" && (
+                  <option value="Customer Credit">Customer Credit</option>
+                )}
               </Select>
             </div>
             <div>
-              <Label>Amount Received (LKR) *</Label>
+              <Label>
+                {paymentType === "Refund"
+                  ? "Refund Amount (LKR) *"
+                  : "Amount Received (LKR) *"}
+              </Label>
               <Input
                 type="number"
                 min={1}
                 step="0.01"
                 required
-                placeholder="Enter amount received"
+                placeholder="Enter amount"
                 value={amount}
                 onChange={(e) => setAmount(e.target.value)}
               />
             </div>
-            <div>
-              <Label>Reference / Cheque #</Label>
+            <div className="sm:col-span-2">
+              <Label>Reference / Cheque / Txn #</Label>
               <Input
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                placeholder="e.g. BOC-FT-4421"
+                placeholder="e.g. BOC-FT-4421 or Online Gateway ID"
               />
             </div>
           </div>
@@ -921,68 +1060,113 @@ export function PaymentsView() {
       </Modal>
 
       {/* Printable Payment Receipt */}
+      {(() => {
+        const receiptDocData = receipt
+          ? buildPaymentReceiptDocData({
+              payment: receipt,
+              customer: state.customers.find((c) => c.id === receipt.customerId),
+              invoices: state.invoices,
+            })
+          : null;
+
+        return (
+          <Modal
+            open={Boolean(receipt && receiptDocData)}
+            onClose={() => setReceipt(null)}
+            title={`Payment Receipt — ${receipt?.receiptNumber ?? ""}`}
+            size="2xl"
+            printable
+          >
+            {receipt && receiptDocData && (
+              <div className="space-y-4 text-xs">
+                <SamsonsInvoiceDocument data={receiptDocData} />
+                <div className="flex flex-wrap justify-end gap-2 no-print">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setReceipt(null)}
+                  >
+                    Close
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={exportingPdf}
+                    onClick={async () => {
+                      setExportingPdf(true);
+                      try {
+                        await downloadSamsonsInvoicePdf(receiptDocData);
+                      } finally {
+                        setExportingPdf(false);
+                      }
+                    }}
+                  >
+                    <Download className="h-4 w-4" />
+                    {exportingPdf ? "Generating PDF..." : "Export PDF"}
+                  </Button>
+                  <Button type="button" onClick={() => window.print()}>
+                    <Printer className="h-4 w-4" />
+                    Print Receipt
+                  </Button>
+                </div>
+              </div>
+            )}
+          </Modal>
+        );
+      })()}
+      {/* Controlled Reversal Confirmation Modal */}
       <Modal
-        open={Boolean(receipt)}
-        onClose={() => setReceipt(null)}
-        title={`Payment Receipt — ${receipt?.receiptNumber ?? ""}`}
+        open={Boolean(reverseTarget)}
+        onClose={() => setReverseTarget(null)}
+        title={`Reverse Payment ${reverseTarget?.receiptNumber ?? ""}`}
+        description="Reversing a finalized payment restores customer AR and invoice balances with a permanent audit record."
         size="md"
-        printable
       >
-        {receipt && (
+        {reverseTarget && (
           <div className="space-y-4 text-xs">
-            <div className="border-b border-slate-200 pb-3">
-              <p className="text-sm font-bold text-slate-900">
-                {state.settings.companyName}
-              </p>
-              <p className="text-slate-500">Official Payment Receipt</p>
+            <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-900">
+              Amount:{" "}
+              <strong className="tabular-nums">
+                {formatCurrency(reverseTarget.amount)}
+              </strong>{" "}
+              · Method: <strong>{reverseTarget.method}</strong>
             </div>
-            <div className="space-y-1.5">
-              <p>
-                <strong>Customer:</strong>{" "}
-                {state.customers.find((c) => c.id === receipt.customerId)?.name}
-              </p>
-              <p>
-                <strong>Date:</strong> {formatDate(receipt.date)}
-              </p>
-              <p>
-                <strong>Method:</strong> {receipt.method}
-              </p>
-              {receipt.reference && (
-                <p>
-                  <strong>Reference:</strong> {receipt.reference}
-                </p>
-              )}
-              <p>
-                <strong>Collected By:</strong> {receipt.collectedBy}
-              </p>
-              {receipt.allocations.length > 0 && (
-                <p>
-                  <strong>Applied Invoices:</strong>{" "}
-                  {receipt.allocations
-                    .map((a) => {
-                      const inv = state.invoices.find(
-                        (i) => i.id === a.invoiceId
-                      );
-                      return `${inv?.invoiceNumber ?? a.invoiceId} (${formatCurrency(a.amount)})`;
-                    })
-                    .join(", ")}
-                </p>
-              )}
-              <p className="text-base font-bold text-emerald-700 pt-1 tabular-nums">
-                Amount Paid: {formatCurrency(receipt.amount)}
-              </p>
+            <div>
+              <Label>Reversal Reason *</Label>
+              <Input
+                required
+                value={reverseReason}
+                onChange={(e) => setReverseReason(e.target.value)}
+                placeholder="e.g. Bounced cheque or duplicate entry"
+              />
             </div>
-            <div className="flex justify-end gap-2 no-print">
+            <div className="flex justify-end gap-2">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setReceipt(null)}
+                onClick={() => setReverseTarget(null)}
               >
-                Close
+                Cancel
               </Button>
-              <Button type="button" onClick={() => window.print()}>
-                <Printer className="h-4 w-4" />
-                Print Receipt
+              <Button
+                type="button"
+                variant="destructive"
+                disabled={submitting || !reverseReason.trim()}
+                onClick={async () => {
+                  setSubmitting(true);
+                  try {
+                    const res = await reverseCustomerPayment(
+                      reverseTarget.id,
+                      reverseReason.trim()
+                    );
+                    setFeedback(res);
+                    if (res.ok) setReverseTarget(null);
+                  } finally {
+                    setSubmitting(false);
+                  }
+                }}
+              >
+                {submitting ? "Reversing..." : "Confirm Reversal"}
               </Button>
             </div>
           </div>

@@ -6,7 +6,6 @@ import {
   Edit2,
   Package,
   Plus,
-  Printer,
   RotateCcw,
   Tag,
   Trash2,
@@ -19,10 +18,13 @@ import { Button } from "@/components/ui/button";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
+import {
+  RowActionMenu,
+  type RowActionItem,
+} from "@/components/ui/table-controls";
 import { StockFilterBar } from "@/components/inventory/stock-filter-bar";
 import { StockQuantityCell } from "@/components/inventory/stock-quantity-cell";
 import { ProductFormModal } from "@/features/products/product-form-modal";
-import { BarcodeLabelModal } from "@/features/products/barcode-label-modal";
 import {
   getBrandStockSummaries,
   getDistinctBrands,
@@ -54,7 +56,6 @@ export function ProductsView() {
   );
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingProduct, setEditingProduct] = React.useState<Product | null>(null);
-  const [labelProduct, setLabelProduct] = React.useState<Product | null>(null);
   const [feedback, setFeedback] = React.useState<{
     ok: boolean;
     message: string;
@@ -92,7 +93,6 @@ export function ProductsView() {
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q) ||
         p.brand.toLowerCase().includes(q) ||
         p.category.toLowerCase().includes(q)
       );
@@ -119,16 +119,16 @@ export function ProductsView() {
       header: "Beverage Product",
       sortValue: (r) => r.name,
       cell: (r) => (
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 max-w-[240px]">
           <span
             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[10px] font-bold text-white"
             style={{ backgroundColor: r.brandColor }}
           >
             {r.brand.slice(0, 2).toUpperCase()}
           </span>
-          <div>
-            <p className="font-semibold text-slate-900">{r.name}</p>
-            <p className="text-[11px] text-slate-500">
+          <div className="min-w-0">
+            <p className="truncate font-semibold text-slate-900">{r.name}</p>
+            <p className="truncate text-[11px] text-slate-500">
               {r.brand} · {r.variant} · {r.category}
             </p>
           </div>
@@ -137,48 +137,40 @@ export function ProductsView() {
     },
     {
       key: "sku",
-      header: "SKU / Barcode",
+      header: "SKU / Pack",
       sortValue: (r) => r.sku,
       cell: (r) => (
-        <div className="font-mono text-[11px]">
-          <p className="font-semibold text-slate-800">{r.sku}</p>
-          <p className="text-slate-400">{r.barcode}</p>
+        <div className="max-w-[160px] font-mono text-[11px]">
+          <p className="truncate font-semibold text-slate-800">{r.sku}</p>
+          <p className="truncate text-slate-400">
+            {r.bottlesPerCase} ea/cs
+          </p>
         </div>
       ),
     },
     {
-      key: "conversion",
-      header: "Case Config",
-      align: "center",
-      cell: (r) => (
-        <span className="inline-flex rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-medium text-slate-700">
-          1 case = {r.bottlesPerCase} btl
-        </span>
-      ),
-    },
-    {
       key: "purchase",
-      header: "Cost / Btl",
+      header: "Cost / Ea",
       align: "right",
       sortValue: (r) => r.purchasePricePerBottle,
       cell: (r) => (
-        <span className="tabular-nums text-slate-600">
+        <span className="tabular-nums text-slate-600 whitespace-nowrap">
           {formatCurrency(r.purchasePricePerBottle)}
         </span>
       ),
     },
     {
       key: "selling",
-      header: "Bottle / Case Price",
+      header: "Price",
       align: "right",
       sortValue: (r) => r.wholesalePricePerCase,
       cell: (r) => (
-        <div className="tabular-nums text-right">
+        <div className="tabular-nums text-right whitespace-nowrap">
           <p className="font-semibold text-slate-900">
             {formatCurrency(r.wholesalePricePerCase)} / cs
           </p>
           <p className="text-[11px] text-slate-500">
-            {formatCurrency(r.sellingPricePerBottle)} / btl
+            {formatCurrency(r.sellingPricePerBottle)} / ea
           </p>
         </div>
       ),
@@ -187,31 +179,35 @@ export function ProductsView() {
       key: "availability",
       header:
         unitMode === "bottles"
-          ? "Available (Bottles)"
+          ? "Available (Ea)"
           : unitMode === "cases"
             ? "Available (Cases)"
-            : "Available (Cases / Bottles)",
+            : "Available Stock",
       align: "right",
+      className: "pr-6",
       sortValue: (r) => getProductStock(r.id).availableBottles,
       cell: (r) => {
         const stock = getProductStock(r.id);
         const availCases = Math.floor(stock.availableBottles / r.bottlesPerCase);
         const low = availCases <= r.lowStockThresholdCases;
         return (
-          <StockQuantityCell
-            totalBottles={stock.availableBottles}
-            bottlesPerCase={r.bottlesPerCase}
-            unitMode={unitMode}
-            highlightTone={low ? "danger" : "emerald"}
-          />
+          <div className="whitespace-nowrap">
+            <StockQuantityCell
+              totalBottles={stock.availableBottles}
+              bottlesPerCase={r.bottlesPerCase}
+              unitMode={unitMode}
+              highlightTone={low ? "danger" : "emerald"}
+            />
+          </div>
         );
       },
     },
     {
       key: "status",
       header: "Status",
+      className: "pl-6",
       cell: (r) => (
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 whitespace-nowrap">
           <StatusBadge status={r.active ? "Active" : "Inactive"} />
           {r.customerPrices && Object.keys(r.customerPrices).length > 0 && (
             <span
@@ -224,68 +220,63 @@ export function ProductsView() {
         </div>
       ),
     },
-    {
-      key: "actions",
-      header: "",
-      align: "right" as const,
-      cell: (r: Product) => (
-        <div className="flex items-center justify-end gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            title="Print barcode label"
-            onClick={() => setLabelProduct(r)}
-          >
-            <Printer className="h-3.5 w-3.5 text-slate-600" />
-            Labels
-          </Button>
-          {canWrite && (
-            <>
-              <Button variant="ghost" size="sm" onClick={() => openEdit(r)}>
-                <Edit2 className="h-3.5 w-3.5" />
-                Edit
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busyId === r.id}
-                title={r.active ? "Archive product" : "Reactivate product"}
-                onClick={async () => {
-                  setBusyId(r.id);
-                  try {
-                    setFeedback(await archiveProduct(r.id, !r.active));
-                  } finally {
-                    setBusyId(null);
-                  }
-                }}
-              >
-                {r.active ? (
-                  <Archive className="h-3.5 w-3.5 text-amber-600" />
-                ) : (
-                  <RotateCcw className="h-3.5 w-3.5 text-emerald-600" />
-                )}
-              </Button>
-              <Button
-                variant="ghost"
-                size="sm"
-                disabled={busyId === r.id}
-                title="Delete unused product"
-                onClick={async () => {
-                  setBusyId(r.id);
-                  try {
-                    setFeedback(await deleteProduct(r.id));
-                  } finally {
-                    setBusyId(null);
-                  }
-                }}
-              >
-                <Trash2 className="h-3.5 w-3.5 text-rose-500" />
-              </Button>
-            </>
-          )}
-        </div>
-      ),
-    },
+    ...(canWrite
+      ? [
+          {
+            key: "actions",
+            header: "",
+            align: "right" as const,
+            cell: (r: Product) => {
+              const menuItems: RowActionItem[] = [
+                {
+                  label: r.active ? "Archive Product" : "Reactivate Product",
+                  icon: r.active ? (
+                    <Archive className="h-3.5 w-3.5" />
+                  ) : (
+                    <RotateCcw className="h-3.5 w-3.5" />
+                  ),
+                  tone: r.active ? "amber" : "emerald",
+                  onClick: async () => {
+                    setBusyId(r.id);
+                    try {
+                      setFeedback(await archiveProduct(r.id, !r.active));
+                    } finally {
+                      setBusyId(null);
+                    }
+                  },
+                },
+                {
+                  label: "Delete Product",
+                  icon: <Trash2 className="h-3.5 w-3.5" />,
+                  tone: "danger",
+                  onClick: async () => {
+                    setBusyId(r.id);
+                    try {
+                      setFeedback(await deleteProduct(r.id));
+                    } finally {
+                      setBusyId(null);
+                    }
+                  },
+                },
+              ];
+
+              return (
+                <RowActionMenu
+                  disabled={busyId === r.id}
+                  menuLabel="More product actions"
+                  primaryAction={{
+                    label: "Edit",
+                    icon: <Edit2 className="h-3.5 w-3.5" />,
+                    variant: "outline",
+                    onClick: () => openEdit(r),
+                  }}
+                  items={menuItems}
+                />
+              );
+            },
+          },
+        ]
+      : []),
   ];
 
   const totalBrands = new Set(state.products.map((p) => p.brand)).size;
@@ -373,23 +364,23 @@ export function ProductsView() {
               key={b.brand}
               type="button"
               onClick={() => setBrand(active ? "All" : b.brand)}
-              className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
+              className={`inline-flex max-w-full items-center gap-2 rounded-lg border px-3 py-1.5 text-xs transition-colors cursor-pointer ${
                 active
                   ? "border-[#163b6b] bg-blue-50 text-[#163b6b] font-semibold"
                   : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
               }`}
             >
               <span
-                className="h-2 w-2 rounded-full"
+                className="h-2 w-2 shrink-0 rounded-full"
                 style={{ backgroundColor: b.brandColor }}
               />
-              <span>{b.brand}</span>
-              <span className="text-[11px] text-slate-500 tabular-nums">
+              <span className="truncate max-w-[140px]">{b.brand}</span>
+              <span className="shrink-0 whitespace-nowrap text-[11px] text-slate-500 tabular-nums">
                 {unitMode === "bottles"
-                  ? `${formatNumber(b.availableBottles)} btl`
+                  ? `${formatNumber(b.availableBottles)} ea`
                   : unitMode === "cases"
                     ? `${formatNumber(b.fullCasesAvailable)} cs`
-                    : `${formatNumber(b.fullCasesAvailable)} cs / ${formatNumber(b.availableBottles)} btl`}
+                    : `${formatNumber(b.fullCasesAvailable)} cs / ${formatNumber(b.availableBottles)} ea`}
               </span>
             </button>
           );
@@ -401,7 +392,7 @@ export function ProductsView() {
           <StockFilterBar
             search={search}
             onSearchChange={setSearch}
-            searchPlaceholder="Search SKU, barcode, brand, category, name..."
+            searchPlaceholder="Search SKU, brand, category, or name..."
             brands={brands}
             brand={brand}
             onBrandChange={setBrand}
@@ -432,12 +423,6 @@ export function ProductsView() {
         onClose={() => setModalOpen(false)}
         onSave={saveProduct}
         onSaved={(msg) => setFeedback({ ok: true, message: msg })}
-      />
-
-      <BarcodeLabelModal
-        open={Boolean(labelProduct)}
-        product={labelProduct}
-        onClose={() => setLabelProduct(null)}
       />
     </div>
   );

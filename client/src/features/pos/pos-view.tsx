@@ -2,9 +2,12 @@
 
 import * as React from "react";
 import {
+  ArrowRight,
   Banknote,
   CheckCircle2,
+  Clock,
   CreditCard,
+  Download,
   Landmark,
   Minus,
   PackageCheck,
@@ -13,41 +16,36 @@ import {
   Search,
   ShoppingBag,
   Trash2,
+  Wallet,
 } from "lucide-react";
 import { useErp } from "@/store/erp-store";
-import type { Product, SalesOrder } from "@/types/erp";
+import type { PaymentMethod, Product, SalesOrder } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/form-controls";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { Modal } from "@/components/ui/modal";
+import {
+  SamsonsInvoiceDocument,
+  type SamsonsInvoiceData,
+} from "@/components/invoices/samsons-invoice-document";
+import { buildPaymentReceiptDocData } from "@/lib/samsons-invoice-mapper";
+import { downloadSamsonsInvoicePdf } from "@/lib/samsons-invoice-pdf";
+import { useLocalTodayIso } from "@/lib/use-local-today";
 import { formatCurrency, formatDate, formatUnitsFromBottles } from "@/lib/utils";
 
 interface CartLine {
   productId: string;
   unit: "Case" | "Bottle";
   quantity: number;
+  freeBottles: number;
   discountPct: number;
 }
 
 interface CompletedReceipt {
-  title: string;
-  orderNumber: string;
-  invoiceNumber: string;
-  customerName: string;
-  paymentMethod: string;
-  discountAmount?: number;
-  totalAmount: number;
-  amountTendered?: number;
-  changeDue: number;
-  reference?: string;
-  items: {
-    name: string;
-    unit: string;
-    quantity: number;
-    lineTotal: number;
-  }[];
+  pendingCommit?: boolean;
+  invoiceData: SamsonsInvoiceData;
 }
 
 export function PosView() {
@@ -57,10 +55,16 @@ export function PosView() {
     hasPermission,
     getProductStock,
     posCheckout,
+    posHoldOrder,
+    posResumeHoldOrder,
+    posRemoveHoldOrder,
     posDispatchOrder,
+    posSettleCredit,
   } = useErp();
 
-  const [tab, setTab] = React.useState<"counter" | "pickup">("counter");
+  const [tab, setTab] = React.useState<"counter" | "held" | "credit">(
+    "counter"
+  );
   const [search, setSearch] = React.useState("");
   const [brandFilter, setBrandFilter] = React.useState("All");
 
@@ -77,9 +81,14 @@ export function PosView() {
   const [amountTendered, setAmountTendered] = React.useState("");
   const [reference, setReference] = React.useState("");
   const [notes, setNotes] = React.useState("");
-  const [submitting, setSubmitting] = React.useState(false);
+  const [submitting, setSubmitting] = React.useState<false | "checkout" | "hold">(false);
   const [formError, setFormError] = React.useState<string | null>(null);
+  const [holdSuccess, setHoldSuccess] = React.useState<string | null>(null);
+  const [checkoutSuccess, setCheckoutSuccess] = React.useState<string | null>(null);
   const [receipt, setReceipt] = React.useState<CompletedReceipt | null>(null);
+  const [receiptError, setReceiptError] = React.useState<string | null>(null);
+  const [exportingPdf, setExportingPdf] = React.useState(false);
+  const todayIso = useLocalTodayIso();
 
   // Confirmed order pickup dispatch modal state
   const [pickupTarget, setPickupTarget] = React.useState<SalesOrder | null>(
@@ -88,9 +97,33 @@ export function PosView() {
   const [pickupMethod, setPickupMethod] = React.useState<
     "Cash" | "Card" | "Bank Transfer"
   >("Cash");
+  const [pickupPayCreditNow, setPickupPayCreditNow] = React.useState(false);
   const [pickupTendered, setPickupTendered] = React.useState("");
   const [pickupRef, setPickupRef] = React.useState("");
-  const [pickupSearch, setPickupSearch] = React.useState("");
+  // true when an order was sent here from Sales & Orders for counter checkout
+  const [orderCheckout, setOrderCheckout] = React.useState(false);
+  const [heldSearch, setHeldSearch] = React.useState("");
+  const [busyHoldId, setBusyHoldId] = React.useState<string | null>(null);
+  const [heldFeedback, setHeldFeedback] = React.useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  // Credit account settlement state inside POS
+  const [creditSearch, setCreditSearch] = React.useState("");
+  const [creditFeedback, setCreditFeedback] = React.useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [settleModalOpen, setSettleModalOpen] = React.useState(false);
+  const [settleCustomerId, setSettleCustomerId] = React.useState("");
+  const [settleMethod, setSettleMethod] = React.useState<PaymentMethod>("Cash");
+  const [settleAmount, setSettleAmount] = React.useState("");
+  const [settleTendered, setSettleTendered] = React.useState("");
+  const [settleInvoiceId, setSettleInvoiceId] = React.useState<string>("AUTO_FIFO");
+  const [settleRef, setSettleRef] = React.useState("");
+  const [settleError, setSettleError] = React.useState<string | null>(null);
+  const [settlingCredit, setSettlingCredit] = React.useState(false);
 
   const activeProducts = React.useMemo(
     () => state.products.filter((p) => p.active),
@@ -124,17 +157,15 @@ export function PosView() {
       return (
         p.name.toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
-        p.barcode.toLowerCase().includes(q) ||
         p.brand.toLowerCase().includes(q)
       );
     });
   }, [activeProducts, brandFilter, search]);
 
-  const pickupOrders = React.useMemo(() => {
-    const q = pickupSearch.trim().toLowerCase();
+  const heldBills = React.useMemo(() => {
+    const q = heldSearch.trim().toLowerCase();
     return state.orders.filter((o) => {
-      if (o.orderType !== "Sales Order") return false;
-      if (!["Confirmed", "Picking & Packing"].includes(o.status)) return false;
+      if (o.channel !== "POS" || o.status !== "On Hold") return false;
       if (!q) return true;
       const cust = state.customers.find((c) => c.id === o.customerId);
       return (
@@ -142,7 +173,36 @@ export function PosView() {
         (cust?.name.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [state.orders, state.customers, pickupSearch]);
+  }, [state.orders, state.customers, heldSearch]);
+
+  const creditCustomersWithDue = React.useMemo(() => {
+    const q = creditSearch.trim().toLowerCase();
+    return state.customers
+      .filter((c) => c.outstandingBalance > 0)
+      .map((c) => {
+        const openInvoices = state.invoices
+          .filter(
+            (i) =>
+              i.customerId === c.id &&
+              i.status !== "Voided" &&
+              i.status !== "Paid" &&
+              i.totalAmount > i.paidAmount
+          )
+          .sort((a, b) => a.issueDate.localeCompare(b.issueDate));
+        return { customer: c, openInvoices };
+      })
+      .filter(({ customer, openInvoices }) => {
+        if (!q) return true;
+        return (
+          customer.name.toLowerCase().includes(q) ||
+          customer.code.toLowerCase().includes(q) ||
+          openInvoices.some((inv) =>
+            inv.invoiceNumber.toLowerCase().includes(q)
+          )
+        );
+      })
+      .sort((a, b) => b.customer.outstandingBalance - a.customer.outstandingBalance);
+  }, [state.customers, state.invoices, creditSearch]);
 
   const computeUnitPrice = React.useCallback(
     (prod: Product, unit: "Case" | "Bottle") => {
@@ -165,13 +225,16 @@ export function PosView() {
       .filter((l) => l.productId === prodId)
       .reduce(
         (sum, l) =>
-          sum + (l.unit === "Case" ? l.quantity * prod.bottlesPerCase : l.quantity),
+          sum +
+          (l.unit === "Case" ? l.quantity * prod.bottlesPerCase : l.quantity) +
+          (l.freeBottles || 0),
         0
       );
   };
 
   const addToCart = (prod: Product, unit: "Case" | "Bottle") => {
     setFormError(null);
+    setHoldSuccess(null);
     const stock = getProductStock(prod.id);
     const deltaBottles = unit === "Case" ? prod.bottlesPerCase : 1;
     const usedBottles = getCartBottlesForProduct(prod.id);
@@ -197,6 +260,7 @@ export function PosView() {
           productId: prod.id,
           unit,
           quantity: 1,
+          freeBottles: 0,
           discountPct: selectedCustomer?.customDiscountPct ?? 0,
         },
       ];
@@ -221,7 +285,7 @@ export function PosView() {
         const stock = getProductStock(prod.id);
         if (getCartBottlesForProduct(prod.id, nextCart) > stock.availableBottles) {
           setFormError(
-            `Cannot exceed available sellable stock (${stock.availableBottles} btl) for ${prod.name}.`
+            `Cannot exceed available sellable stock (${stock.availableBottles} ea) for ${prod.name}.`
           );
           return prev;
         }
@@ -235,7 +299,7 @@ export function PosView() {
     const q = search.trim().toLowerCase();
     if (!q) return;
     const exact = activeProducts.find(
-      (p) => p.barcode.toLowerCase() === q || p.sku.toLowerCase() === q
+      (p) => p.sku.toLowerCase() === q
     );
     const hit = exact ?? (filteredProducts.length === 1 ? filteredProducts[0] : null);
     if (hit) {
@@ -287,6 +351,10 @@ export function PosView() {
     const taxRatePct = state.settings.taxRatePct ?? 0;
     const taxAmount = Math.round(netSubtotal * (taxRatePct / 100) * 100) / 100;
     const grandTotal = Math.round((netSubtotal + taxAmount) * 100) / 100;
+    const totalFreeBottles = detailed.reduce(
+      (s, d) => s + (d.freeBottles || 0),
+      0
+    );
 
     return {
       detailed,
@@ -299,6 +367,7 @@ export function PosView() {
       taxRatePct,
       taxAmount,
       grandTotal,
+      totalFreeBottles,
     };
   }, [
     cart,
@@ -316,8 +385,38 @@ export function PosView() {
       ? Math.round((tenderedNum - cartSummary.grandTotal) * 100) / 100
       : 0;
 
-  const handleCheckout = async () => {
+  const buildCartPayload = () => {
+    const billDiscNum = Math.max(0, Number(cartDiscountValue) || 0);
+    return {
+      customerId: customerId || undefined,
+      paymentMethod,
+      cartDiscountType: billDiscNum > 0 ? cartDiscountType : undefined,
+      cartDiscountValue: billDiscNum > 0 ? billDiscNum : undefined,
+      reference: reference.trim() || undefined,
+      notes: notes.trim() || undefined,
+      items: cart.map((l) => ({
+        productId: l.productId,
+        unit: l.unit,
+        quantity: l.quantity,
+        freeBottles: l.freeBottles || 0,
+        discountPct: l.discountPct,
+      })),
+    };
+  };
+
+  const resetCartAfterSubmit = () => {
+    setCart([]);
+    setCartDiscountValue("");
+    setAmountTendered("");
+    setReference("");
+    setNotes("");
+  };
+
+  const handleCheckout = () => {
     setFormError(null);
+    setHoldSuccess(null);
+    setCheckoutSuccess(null);
+    setReceiptError(null);
     if (cart.length === 0) {
       setFormError("Add at least one beverage item to the counter cart.");
       return;
@@ -344,60 +443,182 @@ export function PosView() {
       return;
     }
 
-    setSubmitting(true);
-    try {
-      const billDiscNum = Math.max(0, Number(cartDiscountValue) || 0);
-      const res = await posCheckout({
-        customerId: customerId || undefined,
+    const invoiceItems = cartSummary.detailed.flatMap((d) => {
+      const prodName = d.prod?.name ?? d.productId;
+      const base = {
+        description: prodName,
+        sku: d.prod?.sku,
+        quantityLabel: `${d.quantity} ${d.unit}${d.quantity === 1 ? "" : "s"}`,
+        unitPrice: d.unitPrice,
+        amount: d.lineTotal,
+        discountPct: d.discountPct,
+      };
+      if (d.freeBottles > 0) {
+        return [
+          base,
+          {
+            description: `${prodName} (Free Issue)`,
+            sku: d.prod?.sku,
+            quantityLabel: `${d.freeBottles} Bottle${d.freeBottles === 1 ? "" : "s"}`,
+            unitPrice: 0,
+            amount: 0,
+            discountPct: 0,
+            isFreeIssue: true,
+          },
+        ];
+      }
+      return [base];
+    });
+
+    const isCredit = paymentMethod === "Credit";
+    setReceipt({
+      pendingCommit: true,
+      invoiceData: {
+        documentTitle: "INVOICE PREVIEW",
+        refNumber: "Preview (Pending)",
+        orderNumber: "Counter Sale",
+        issueDate: todayIso,
+        statusLabel: isCredit ? "Credit Sale" : `Paid (${paymentMethod})`,
+        billedTo: {
+          name: selectedCustomer?.name ?? "Walk-In Counter Customer",
+          address: selectedCustomer?.billingAddress ?? "Warehouse Counter",
+          phone: selectedCustomer?.phone,
+          email: selectedCustomer?.email,
+        },
+        shipTo: {
+          name: selectedCustomer?.name ?? "Walk-In Counter Customer",
+          address: selectedCustomer?.deliveryAddress ?? "Counter Pickup",
+          phone: selectedCustomer?.phone,
+        },
+        items: invoiceItems,
+        subtotal: cartSummary.grossSubtotal,
+        discountAmount: cartSummary.discountAmount,
+        taxAmount: cartSummary.taxAmount,
+        taxLabel:
+          cartSummary.taxRatePct > 0
+            ? `Tax (${cartSummary.taxRatePct}%)`
+            : "Tax",
+        paidAmount: isCredit ? 0 : cartSummary.grandTotal,
+        totalAmount: cartSummary.grandTotal,
+        amountDue: isCredit ? cartSummary.grandTotal : 0,
         paymentMethod,
         amountTendered:
           paymentMethod === "Cash" && amountTendered !== ""
             ? tenderedNum
             : undefined,
-        cartDiscountType: billDiscNum > 0 ? cartDiscountType : undefined,
-        cartDiscountValue: billDiscNum > 0 ? billDiscNum : undefined,
+        changeDue:
+          paymentMethod === "Cash" && amountTendered !== ""
+            ? liveChangeDue
+            : 0,
         reference: reference.trim() || undefined,
+        salesRepName: activeUser.name,
         notes: notes.trim() || undefined,
-        items: cart.map((l) => ({
-          productId: l.productId,
-          unit: l.unit,
-          quantity: l.quantity,
-          discountPct: l.discountPct,
-        })),
+      },
+    });
+  };
+
+  const finalizePendingReceiptIfNeeded = async (): Promise<
+    SamsonsInvoiceData | null
+  > => {
+    if (!receipt) return null;
+    if (!receipt.pendingCommit) return receipt.invoiceData;
+
+    setSubmitting("checkout");
+    try {
+      const res = await posCheckout({
+        ...buildCartPayload(),
+        amountTendered:
+          paymentMethod === "Cash" && amountTendered !== ""
+            ? tenderedNum
+            : undefined,
       });
 
+      if (!res.ok) {
+        setReceiptError(res.message);
+        return null;
+      }
+
+      const isCredit = paymentMethod === "Credit";
+      const finalTotal = res.totalAmount ?? receipt.invoiceData.totalAmount;
+      const finalized: SamsonsInvoiceData = {
+        ...receipt.invoiceData,
+        documentTitle: "INVOICE",
+        refNumber: res.invoiceNumber || res.orderNumber || receipt.invoiceData.refNumber,
+        orderNumber: res.orderNumber ?? receipt.invoiceData.orderNumber,
+        totalAmount: finalTotal,
+        paidAmount: isCredit ? 0 : finalTotal,
+        amountDue: isCredit ? finalTotal : 0,
+        changeDue: res.changeDue ?? receipt.invoiceData.changeDue,
+      };
+      setReceipt({ pendingCommit: false, invoiceData: finalized });
+      resetCartAfterSubmit();
+      setCheckoutSuccess(res.message);
+      return finalized;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleExportReceiptPdf = async () => {
+    if (!receipt) return;
+    setReceiptError(null);
+    setExportingPdf(true);
+    try {
+      const finalized = await finalizePendingReceiptIfNeeded();
+      if (!finalized) return;
+      await downloadSamsonsInvoicePdf(finalized);
+      setReceipt(null);
+    } finally {
+      setExportingPdf(false);
+    }
+  };
+
+  const handlePrintReceipt = async () => {
+    if (!receipt) return;
+    setReceiptError(null);
+    const wasPending = Boolean(receipt.pendingCommit);
+    const finalized = await finalizePendingReceiptIfNeeded();
+    if (!finalized) return;
+
+    if (wasPending) {
+      window.setTimeout(() => {
+        window.print();
+        setReceipt(null);
+      }, 60);
+      return;
+    }
+
+    window.print();
+    setReceipt(null);
+  };
+
+  const handleHoldOrder = async () => {
+    setFormError(null);
+    setHoldSuccess(null);
+    if (cart.length === 0) {
+      setFormError("Add at least one beverage item to save an order.");
+      return;
+    }
+    if (paymentMethod === "Credit" && !customerId) {
+      setFormError("Select a registered Credit Customer for Credit hold orders.");
+      return;
+    }
+    if (cartSummary.exceedsCap) {
+      setFormError(
+        `Discount exceeds your role limit of ${maxRoleDiscountPct}% (${formatCurrency(cartSummary.maxTotalAllowedDiscount)} max).`
+      );
+      return;
+    }
+
+    setSubmitting("hold");
+    try {
+      const res = await posHoldOrder(buildCartPayload());
       if (!res.ok) {
         setFormError(res.message);
         return;
       }
-
-      setReceipt({
-        title: "Counter POS Sales & Dispatch Receipt",
-        orderNumber: res.orderNumber ?? "",
-        invoiceNumber: res.invoiceNumber ?? "",
-        customerName: selectedCustomer?.name ?? "Walk-In Counter Customer",
-        paymentMethod,
-        discountAmount: cartSummary.discountAmount,
-        totalAmount: res.totalAmount ?? cartSummary.grandTotal,
-        amountTendered:
-          paymentMethod === "Cash" && amountTendered !== ""
-            ? tenderedNum
-            : undefined,
-        changeDue: res.changeDue ?? 0,
-        reference: reference.trim() || undefined,
-        items: cartSummary.detailed.map((d) => ({
-          name: d.prod?.name ?? d.productId,
-          unit: d.unit,
-          quantity: d.quantity,
-          lineTotal: d.lineTotal,
-        })),
-      });
-
-      setCart([]);
-      setCartDiscountValue("");
-      setAmountTendered("");
-      setReference("");
-      setNotes("");
+      setHoldSuccess(res.message);
+      resetCartAfterSubmit();
     } finally {
       setSubmitting(false);
     }
@@ -408,19 +629,180 @@ export function PosView() {
     : undefined;
   const pickupDue = pickupInvoice
     ? Math.max(0, pickupInvoice.totalAmount - pickupInvoice.paidAmount)
-    : pickupTarget?.totalAmount ?? 0;
+    : Math.max(
+        0,
+        (pickupTarget?.totalAmount ?? 0) -
+          (pickupTarget?.advancePaymentAmount ?? 0)
+      );
   const pickupNeedsPayment =
     Boolean(pickupTarget) &&
-    pickupTarget?.paymentType === "Cash" &&
-    pickupDue > 0;
+    pickupDue > 0 &&
+    (pickupTarget?.paymentType === "Cash" || pickupPayCreditNow);
   const pickupTenderNum = Number(pickupTendered) || 0;
 
   const openPickupModal = (order: SalesOrder) => {
     setFormError(null);
     setPickupMethod("Cash");
+    setPickupPayCreditNow(false);
     setPickupTendered("");
     setPickupRef("");
     setPickupTarget(order);
+  };
+
+  // Deep link from Sales & Orders: /pos?order=<id> opens that order's checkout.
+  React.useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get("order");
+    if (!id) return;
+    const order = state.orders.find(
+      (o) => o.id === id && o.status === "Confirmed"
+    );
+    if (!order) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOrderCheckout(true);
+    setTab("counter");
+    openPickupModal(order);
+    window.history.replaceState(null, "", window.location.pathname);
+  }, [state.orders]);
+
+  const openSettleCreditModal = (
+    targetCustomerId: string,
+    targetInvoiceId = "AUTO_FIFO"
+  ) => {
+    const cust = state.customers.find((c) => c.id === targetCustomerId);
+    const inv =
+      targetInvoiceId !== "AUTO_FIFO"
+        ? state.invoices.find((i) => i.id === targetInvoiceId)
+        : undefined;
+    const defaultAmt = inv
+      ? Math.max(0, inv.totalAmount - inv.paidAmount)
+      : Math.max(0, cust?.outstandingBalance ?? 0);
+
+    setSettleError(null);
+    setSettleCustomerId(targetCustomerId);
+    setSettleInvoiceId(targetInvoiceId);
+    setSettleMethod("Cash");
+    setSettleAmount(defaultAmt > 0 ? String(defaultAmt) : "");
+    setSettleTendered("");
+    setSettleRef("");
+    setSettleModalOpen(true);
+  };
+
+  const settleCustomer = state.customers.find((c) => c.id === settleCustomerId);
+  const settleOpenInvoices = React.useMemo(
+    () =>
+      state.invoices
+        .filter(
+          (i) =>
+            Boolean(settleCustomerId) &&
+            i.customerId === settleCustomerId &&
+            i.status !== "Voided" &&
+            i.status !== "Paid" &&
+            i.totalAmount > i.paidAmount
+        )
+        .sort((a, b) => a.issueDate.localeCompare(b.issueDate)),
+    [state.invoices, settleCustomerId]
+  );
+  const settleAmountNum = Math.round((Number(settleAmount) || 0) * 100) / 100;
+  const settleTenderedNum =
+    Math.round((Number(settleTendered) || 0) * 100) / 100;
+  const settleChangeDue =
+    settleMethod === "Cash" && settleTendered !== ""
+      ? Math.max(
+          0,
+          Math.round((settleTenderedNum - settleAmountNum) * 100) / 100
+        )
+      : 0;
+
+  const handleSettleCreditSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSettleError(null);
+
+    if (!settleCustomerId || !settleCustomer) {
+      setSettleError("Please select a customer account.");
+      return;
+    }
+    if (settleAmountNum <= 0) {
+      setSettleError("Settlement amount must be greater than zero.");
+      return;
+    }
+    if (
+      settleMethod === "Customer Credit" &&
+      settleAmountNum > (settleCustomer.creditBalance ?? 0) + 0.001
+    ) {
+      setSettleError(
+        `Customer only has ${formatCurrency(settleCustomer.creditBalance ?? 0)} available credit balance.`
+      );
+      return;
+    }
+    if (
+      settleMethod === "Cash" &&
+      settleTendered !== "" &&
+      settleTenderedNum < settleAmountNum
+    ) {
+      setSettleError(
+        `Cash tendered (${formatCurrency(settleTenderedNum)}) is less than payment amount (${formatCurrency(settleAmountNum)}).`
+      );
+      return;
+    }
+
+    let explicitAllocs: { invoiceId: string; amount: number }[] = [];
+    if (settleInvoiceId !== "AUTO_FIFO") {
+      const targetInv = settleOpenInvoices.find((i) => i.id === settleInvoiceId);
+      if (targetInv) {
+        const invDue = Math.max(
+          0,
+          targetInv.totalAmount - targetInv.paidAmount
+        );
+        if (settleAmountNum > invDue + 0.001) {
+          setSettleError(
+            `Amount (${formatCurrency(settleAmountNum)}) exceeds balance due (${formatCurrency(invDue)}) on ${targetInv.invoiceNumber}. Switch to Auto-Allocate FIFO for lump-sum settlement across multiple bills.`
+          );
+          return;
+        }
+        explicitAllocs = [{ invoiceId: targetInv.id, amount: settleAmountNum }];
+      }
+    }
+
+    setSettlingCredit(true);
+    try {
+      const res = await posSettleCredit({
+        customerId: settleCustomerId,
+        method: settleMethod,
+        amount: settleAmountNum,
+        amountTendered:
+          settleMethod === "Cash" && settleTendered !== ""
+            ? settleTenderedNum
+            : undefined,
+        allocations: explicitAllocs,
+        autoAllocate: settleInvoiceId === "AUTO_FIFO",
+        reference: settleRef.trim() || undefined,
+        idempotencyKey: `pos-cr-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (!res.ok) {
+        setSettleError(res.message);
+        return;
+      }
+
+      setSettleModalOpen(false);
+      setCreditFeedback({ ok: true, message: res.message });
+      setCheckoutSuccess(res.message);
+
+      if (res.payment) {
+        const docData = buildPaymentReceiptDocData({
+          payment: res.payment,
+          customer: settleCustomer,
+          invoices: state.invoices,
+        });
+        docData.amountTendered =
+          settleMethod === "Cash" && settleTendered !== ""
+            ? settleTenderedNum
+            : undefined;
+        docData.changeDue = res.changeDue ?? 0;
+        setReceipt({ pendingCommit: false, invoiceData: docData });
+      }
+    } finally {
+      setSettlingCredit(false);
+    }
   };
 
   const handleConfirmPickupDispatch = async (e: React.FormEvent) => {
@@ -440,7 +822,7 @@ export function PosView() {
       return;
     }
 
-    setSubmitting(true);
+    setSubmitting("checkout");
     try {
       const res = await posDispatchOrder(
         pickupTarget.id,
@@ -461,35 +843,169 @@ export function PosView() {
       }
 
       const cust = state.customers.find((c) => c.id === pickupTarget.customerId);
+      const settledMethod = pickupNeedsPayment
+        ? pickupMethod
+        : pickupTarget.paymentType;
+      const dispatchTotal = res.totalAmount ?? pickupTarget.totalAmount;
+      const finalPaid =
+        res.paidAmount ?? (pickupNeedsPayment ? dispatchTotal : 0);
+      const finalDue =
+        res.amountDue ?? Math.max(0, dispatchTotal - finalPaid);
+      const isCreditPickup = finalDue > 0;
+      const subtotalRaw = pickupTarget.items.reduce(
+        (s, it) => s + it.quantity * it.unitPrice,
+        0
+      );
+
       setReceipt({
-        title: "Counter Order Dispatch Receipt",
-        orderNumber: res.orderNumber ?? pickupTarget.orderNumber,
-        invoiceNumber: res.invoiceNumber ?? "",
-        customerName: cust?.name ?? "Customer",
-        paymentMethod: pickupNeedsPayment
-          ? pickupMethod
-          : pickupTarget.paymentType,
-        totalAmount: res.totalAmount ?? pickupTarget.totalAmount,
-        amountTendered:
-          pickupNeedsPayment &&
-          pickupMethod === "Cash" &&
-          pickupTendered !== ""
-            ? pickupTenderNum
-            : undefined,
-        changeDue: res.changeDue ?? 0,
-        reference: pickupRef.trim() || undefined,
-        items: pickupTarget.items.map((it) => ({
-          name:
-            state.products.find((p) => p.id === it.productId)?.name ??
-            it.productId,
-          unit: it.unit,
-          quantity: it.quantity,
-          lineTotal: it.quantity * it.unitPrice * (1 - it.discountPct / 100),
-        })),
+        pendingCommit: false,
+        invoiceData: {
+          documentTitle: "INVOICE",
+          refNumber:
+            res.invoiceNumber || res.orderNumber || pickupTarget.orderNumber,
+          orderNumber: res.orderNumber ?? pickupTarget.orderNumber,
+          issueDate: todayIso,
+          statusLabel:
+            finalDue <= 0
+              ? `Paid (${settledMethod})`
+              : finalPaid > 0
+                ? "Partially Paid"
+                : "Credit",
+          billedTo: {
+            name: cust?.name ?? "Customer",
+            address: cust?.billingAddress,
+            phone: cust?.phone,
+            email: cust?.email,
+          },
+          shipTo: {
+            name: cust?.name ?? "Customer",
+            address:
+              pickupTarget.deliveryAddressSnapshot ?? cust?.deliveryAddress,
+            phone: cust?.phone,
+          },
+          items: pickupTarget.items.map((it) => {
+            const prod = state.products.find((p) => p.id === it.productId);
+            const amt =
+              it.quantity * it.unitPrice * (1 - (it.discountPct ?? 0) / 100);
+            return {
+              description: prod?.name ?? it.productId,
+              sku: prod?.sku,
+              quantityLabel: `${it.quantity} ${it.unit}${it.quantity === 1 ? "" : "s"}`,
+              unitPrice: it.unitPrice,
+              amount: amt,
+              discountPct: it.discountPct,
+              isFreeIssue: it.unitPrice === 0,
+            };
+          }),
+          subtotal: subtotalRaw,
+          discountAmount: pickupTarget.discountAmount ?? 0,
+          taxAmount: pickupTarget.taxAmount ?? 0,
+          paidAmount: finalPaid,
+          totalAmount: dispatchTotal,
+          amountDue: finalDue,
+          paymentMethod: isCreditPickup ? settledMethod : settledMethod,
+          amountTendered:
+            pickupNeedsPayment &&
+            pickupMethod === "Cash" &&
+            pickupTendered !== ""
+              ? pickupTenderNum
+              : undefined,
+          changeDue: res.changeDue ?? 0,
+          reference: pickupRef.trim() || undefined,
+          salesRepName: pickupTarget.salesRepName ?? activeUser.name,
+          notes: pickupTarget.notes,
+        },
       });
       setPickupTarget(null);
+      setOrderCheckout(false);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleResumeHeldBill = async (ord: SalesOrder) => {
+    if (
+      cart.length > 0 &&
+      !window.confirm(
+        "Replace current items in Counter Cart with this held bill?"
+      )
+    ) {
+      return;
+    }
+
+    setHeldFeedback(null);
+    setBusyHoldId(ord.id);
+    try {
+      const res = await posResumeHoldOrder(ord.id);
+      if (!res.ok) {
+        setHeldFeedback({ ok: false, message: res.message });
+        return;
+      }
+
+      const paidLines: CartLine[] = [];
+      const freeByProduct = new Map<string, number>();
+
+      for (const it of ord.items) {
+        if (it.unitPrice === 0 && it.unit === "Bottle") {
+          freeByProduct.set(
+            it.productId,
+            (freeByProduct.get(it.productId) ?? 0) + it.quantity
+          );
+          continue;
+        }
+        paidLines.push({
+          productId: it.productId,
+          unit: it.unit === "Bottle" ? "Bottle" : "Case",
+          quantity: it.quantity,
+          freeBottles: 0,
+          discountPct: it.discountPct ?? 0,
+        });
+      }
+
+      for (const [productId, freeQty] of freeByProduct.entries()) {
+        const match = paidLines.find((l) => l.productId === productId);
+        if (match) {
+          match.freeBottles += freeQty;
+        } else {
+          paidLines.push({
+            productId,
+            unit: "Bottle",
+            quantity: 0,
+            freeBottles: freeQty,
+            discountPct: 0,
+          });
+        }
+      }
+
+      const cust = state.customers.find((c) => c.id === ord.customerId);
+      setCustomerId(cust && cust.category !== "Walk-In Retail" ? cust.id : "");
+      setPaymentMethod(ord.paymentType === "Credit" ? "Credit" : "Cash");
+      setCartDiscountType(
+        ord.orderDiscountType === "amount" ? "amount" : "percent"
+      );
+      setCartDiscountValue(
+        (ord.orderDiscountValue ?? 0) > 0 ? String(ord.orderDiscountValue) : ""
+      );
+      setNotes(ord.notes ?? "");
+      setAmountTendered("");
+      setReference("");
+      setFormError(null);
+      setCart(paidLines);
+      setHoldSuccess(`${ord.orderNumber} loaded back into Counter Cart.`);
+      setTab("counter");
+    } finally {
+      setBusyHoldId(null);
+    }
+  };
+
+  const handleRemoveHeldBill = async (ord: SalesOrder) => {
+    setHeldFeedback(null);
+    setBusyHoldId(ord.id);
+    try {
+      const res = await posRemoveHoldOrder(ord.id);
+      setHeldFeedback({ ok: res.ok, message: res.message });
+    } finally {
+      setBusyHoldId(null);
     }
   };
 
@@ -497,27 +1013,223 @@ export function PosView() {
     <div className="space-y-5">
       <PageHeader
         title="Counter POS & Instant Dispatch"
-        description="Process walk-in counter sales with instant FEFO stock deduction & invoicing, or hand over and dispatch confirmed pickup orders."
+        description="Process walk-in counter sales with instant FEFO stock deduction & invoicing, manage held bills, or dispatch confirmed pickup orders."
         actions={
           <Tabs
             active={tab}
             onChange={(t) => {
               setFormError(null);
+              setHeldFeedback(null);
+              setCreditFeedback(null);
               setTab(t);
             }}
             tabs={[
               { id: "counter", label: "Counter Checkout" },
               {
-                id: "pickup",
-                label: "Ready for Pickup",
-                count: pickupOrders.length,
+                id: "held",
+                label: "Held Bills",
+                count: heldBills.length,
+              },
+              {
+                id: "credit",
+                label: "Credit Accounts",
+                count: creditCustomersWithDue.length,
               },
             ]}
           />
         }
       />
 
-      {tab === "counter" ? (
+      {orderCheckout && pickupTarget ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Items auto-selected from the order (read-only) */}
+          <div className="lg:col-span-7">
+            <Card>
+              <CardHeader>
+                <CardTitle>
+                  Checking out order {pickupTarget.orderNumber}
+                </CardTitle>
+                <p className="text-xs text-slate-500">
+                  {state.customers.find((c) => c.id === pickupTarget.customerId)
+                    ?.name ?? "Customer"}{" "}
+                  · items are loaded from the order. To change them, edit the
+                  order in Sales &amp; Orders.
+                </p>
+              </CardHeader>
+              <CardContent className="space-y-1.5">
+                {pickupTarget.items.map((it) => {
+                  const prod = state.products.find((p) => p.id === it.productId);
+                  const net =
+                    it.quantity * it.unitPrice * (1 - (it.discountPct ?? 0) / 100);
+                  return (
+                    <div
+                      key={it.id}
+                      className="flex items-center justify-between gap-3 rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold text-slate-900">
+                          {prod?.name ?? it.productId}
+                        </p>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          {it.quantity} {it.unit}
+                          {it.quantity === 1 ? "" : "s"} ×{" "}
+                          {formatCurrency(it.unitPrice)}
+                          {(it.discountPct ?? 0) > 0
+                            ? ` · ${it.discountPct}% off`
+                            : ""}
+                        </p>
+                      </div>
+                      <span className="font-semibold tabular-nums text-slate-900">
+                        {formatCurrency(net)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Totals + payment */}
+          <div className="lg:col-span-5">
+            <Card>
+              <CardContent className="pt-4">
+                <form
+                  onSubmit={handleConfirmPickupDispatch}
+                  className="space-y-4 text-xs"
+                >
+                  {formError && (
+                    <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 font-medium text-rose-800">
+                      {formError}
+                    </div>
+                  )}
+                  <div className="space-y-1 tabular-nums text-slate-600">
+                    {(pickupTarget.discountAmount ?? 0) > 0 && (
+                      <div className="flex justify-between">
+                        <span>Discount</span>
+                        <span>-{formatCurrency(pickupTarget.discountAmount ?? 0)}</span>
+                      </div>
+                    )}
+                    {(pickupTarget.taxAmount ?? 0) > 0 && (
+                      <div className="flex justify-between">
+                        <span>Tax</span>
+                        <span>{formatCurrency(pickupTarget.taxAmount ?? 0)}</span>
+                      </div>
+                    )}
+                    {(pickupTarget.deliveryCharge ?? 0) > 0 && (
+                      <div className="flex justify-between">
+                        <span>Delivery charge</span>
+                        <span>{formatCurrency(pickupTarget.deliveryCharge ?? 0)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between font-semibold text-slate-800">
+                      <span>Order total</span>
+                      <span>{formatCurrency(pickupTarget.totalAmount)}</span>
+                    </div>
+                    {pickupTarget.totalAmount > pickupDue && (
+                      <div className="flex justify-between">
+                        <span>Already paid</span>
+                        <span>
+                          -{formatCurrency(pickupTarget.totalAmount - pickupDue)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between border-t border-slate-200 pt-2 text-base font-bold text-slate-900">
+                      <span>Balance to collect</span>
+                      <span>{formatCurrency(pickupDue)}</span>
+                    </div>
+                  </div>
+
+                  {pickupTarget.paymentType === "Credit" && pickupDue > 0 && (
+                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 font-medium text-slate-700">
+                      <input
+                        type="checkbox"
+                        checked={pickupPayCreditNow}
+                        onChange={(e) => setPickupPayCreditNow(e.target.checked)}
+                        className="h-4 w-4 rounded border-slate-300 text-[#163b6b]"
+                      />
+                      <span>Customer is paying now (otherwise stays on credit)</span>
+                    </label>
+                  )}
+
+                  {pickupNeedsPayment && (
+                    <div className="space-y-3">
+                      <div>
+                        <Label>Payment Method</Label>
+                        <Select
+                          value={pickupMethod}
+                          onChange={(e) =>
+                            setPickupMethod(
+                              e.target.value as "Cash" | "Card" | "Bank Transfer"
+                            )
+                          }
+                        >
+                          <option value="Cash">Cash</option>
+                          <option value="Card">Card</option>
+                          <option value="Bank Transfer">Bank Transfer</option>
+                        </Select>
+                      </div>
+                      {pickupMethod === "Cash" ? (
+                        <div>
+                          <Label>Cash Tendered (LKR)</Label>
+                          <Input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            placeholder={String(pickupDue)}
+                            value={pickupTendered}
+                            onChange={(e) => setPickupTendered(e.target.value)}
+                          />
+                          {pickupTendered !== "" && pickupTenderNum >= pickupDue && (
+                            <p className="mt-1 font-semibold text-emerald-700">
+                              Change: {formatCurrency(pickupTenderNum - pickupDue)}
+                            </p>
+                          )}
+                        </div>
+                      ) : (
+                        <div>
+                          <Label>Reference</Label>
+                          <Input
+                            placeholder="Card / Bank reference"
+                            value={pickupRef}
+                            onChange={(e) => setPickupRef(e.target.value)}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={Boolean(submitting)}
+                      onClick={() => {
+                        setPickupTarget(null);
+                        setOrderCheckout(false);
+                      }}
+                    >
+                      Back
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="emerald"
+                      className="flex-1"
+                      disabled={Boolean(submitting)}
+                    >
+                      {submitting
+                        ? "Processing..."
+                        : pickupNeedsPayment
+                          ? `Collect ${formatCurrency(pickupDue)} & Complete`
+                          : "Complete Order"}
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          </div>
+        </div>
+      ) : tab === "counter" ? (
+
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
           {/* Left: Product Grid */}
           <div className="lg:col-span-7 space-y-4">
@@ -530,7 +1242,7 @@ export function PosView() {
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       onKeyDown={handleSearchKeyDown}
-                      placeholder="Scan barcode or search SKU / beverage name (Enter to quick-add case)..."
+                      placeholder="Search SKU or beverage name (Enter to quick-add case)..."
                       className="pl-9"
                     />
                   </div>
@@ -582,7 +1294,7 @@ export function PosView() {
                                 </p>
                               </div>
                               <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-                                {prod.sku} · {prod.bottlesPerCase} btl/case
+                                {prod.sku} · {prod.bottlesPerCase} ea/case
                               </p>
                             </div>
                             <span
@@ -665,6 +1377,32 @@ export function PosView() {
                   </div>
                 )}
 
+                {holdSuccess && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                    <span>{holdSuccess}</span>
+                    <button
+                      type="button"
+                      onClick={() => setTab("held")}
+                      className="shrink-0 font-semibold underline cursor-pointer"
+                    >
+                      View Held Bills
+                    </button>
+                  </div>
+                )}
+
+                {checkoutSuccess && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-medium text-emerald-800">
+                    <span>{checkoutSuccess}</span>
+                    <button
+                      type="button"
+                      onClick={() => setCheckoutSuccess(null)}
+                      className="shrink-0 font-semibold underline cursor-pointer"
+                    >
+                      Dismiss
+                    </button>
+                  </div>
+                )}
+
                 <div>
                   <Label>Customer Account</Label>
                   <Select
@@ -694,11 +1432,31 @@ export function PosView() {
                     ))}
                   </Select>
                   {selectedCustomer && (
-                    <p className="mt-1 text-[11px] text-slate-500 tabular-nums">
-                      Credit Limit: {formatCurrency(selectedCustomer.creditLimit)}{" "}
-                      · Current Balance:{" "}
-                      {formatCurrency(selectedCustomer.outstandingBalance)}
-                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                      <p className="text-slate-500 tabular-nums">
+                        Credit Limit: {formatCurrency(selectedCustomer.creditLimit)}{" "}
+                        · Current Balance:{" "}
+                        <strong
+                          className={
+                            selectedCustomer.outstandingBalance > 0
+                              ? "text-amber-700"
+                              : "text-slate-700"
+                          }
+                        >
+                          {formatCurrency(selectedCustomer.outstandingBalance)}
+                        </strong>
+                      </p>
+                      {selectedCustomer.outstandingBalance > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => openSettleCreditModal(selectedCustomer.id)}
+                          className="inline-flex items-center gap-1 font-semibold text-[#163b6b] hover:underline cursor-pointer"
+                        >
+                          <Wallet className="h-3 w-3" />
+                          Settle Credit Due
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
 
@@ -725,6 +1483,11 @@ export function PosView() {
                               {line.discountPct > 0
                                 ? ` · ${line.discountPct}% off`
                                 : ""}
+                              {line.freeBottles > 0 && (
+                                <span className="ml-1.5 inline-flex items-center rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  +{line.freeBottles} free ea
+                                </span>
+                              )}
                             </p>
                           </div>
                           <div className="flex items-center gap-1 shrink-0">
@@ -743,7 +1506,7 @@ export function PosView() {
                           </div>
                         </div>
 
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="inline-flex items-center rounded-md border border-slate-200">
                             <button
                               type="button"
@@ -783,27 +1546,26 @@ export function PosView() {
                             </button>
                           </div>
 
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                            <span>Disc %</span>
-                            <Input
-                              type="number"
-                              min={0}
-                              max={maxRoleDiscountPct}
-                              step="0.5"
-                              value={line.discountPct}
-                              onChange={(e) =>
-                                updateCartLine(idx, {
-                                  discountPct: Math.max(
-                                    0,
-                                    Math.min(
-                                      maxRoleDiscountPct,
-                                      Number(e.target.value) || 0
-                                    )
-                                  ),
-                                })
-                              }
-                              className="h-7 w-16 text-right text-xs"
-                            />
+                          <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                            <label className="flex items-center gap-1.5">
+                              <span>Free (ea)</span>
+                              <Input
+                                type="number"
+                                min={0}
+                                step="1"
+                                aria-label="Free bonus bottles"
+                                value={line.freeBottles}
+                                onChange={(e) =>
+                                  updateCartLine(idx, {
+                                    freeBottles: Math.max(
+                                      0,
+                                      Math.trunc(Number(e.target.value) || 0)
+                                    ),
+                                  })
+                                }
+                                className="h-7 w-16 text-right text-xs tabular-nums"
+                              />
+                            </label>
                           </div>
                         </div>
                       </div>
@@ -940,6 +1702,14 @@ export function PosView() {
                       </span>
                     </div>
                   )}
+                  {cartSummary.totalFreeBottles > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-medium">
+                      <span>Free Issue Bonus</span>
+                      <span className="tabular-nums">
+                        +{cartSummary.totalFreeBottles} ea (Free)
+                      </span>
+                    </div>
+                  )}
                   <div className="flex justify-between border-t border-slate-200 pt-1.5 text-sm font-bold text-slate-900">
                     <span>Grand Total</span>
                     <span className="tabular-nums">
@@ -1052,92 +1822,141 @@ export function PosView() {
                   )}
                 </div>
 
-                <Button
-                  type="button"
-                  variant="emerald"
-                  className="w-full h-11 text-sm"
-                  disabled={submitting || cart.length === 0}
-                  onClick={handleCheckout}
-                >
-                  <PackageCheck className="h-4 w-4" />
-                  {submitting
-                    ? "Processing Dispatch..."
-                    : "Complete Sale & Dispatch"}
-                </Button>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-full h-11 text-xs sm:text-sm"
+                    disabled={Boolean(submitting) || cart.length === 0}
+                    onClick={handleHoldOrder}
+                  >
+                    <Clock className="h-4 w-4" />
+                    {submitting === "hold"
+                      ? "Saving Order..."
+                      : "Save / Hold Order"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="emerald"
+                    className="w-full h-11 text-xs sm:text-sm"
+                    disabled={Boolean(submitting) || cart.length === 0}
+                    onClick={handleCheckout}
+                  >
+                    <PackageCheck className="h-4 w-4" />
+                    {submitting === "checkout"
+                      ? "Dispatching..."
+                      : "Complete Sale & Dispatch"}
+                  </Button>
+                </div>
               </CardContent>
             </Card>
           </div>
         </div>
-      ) : (
+      ) : tab === "held" ? (
         <Card>
           <CardHeader className="border-b border-slate-100 pb-3">
             <div>
-              <CardTitle>Confirmed Orders Ready for Counter Pickup</CardTitle>
+              <CardTitle>Held Counter Bills</CardTitle>
               <p className="mt-0.5 text-xs text-slate-500">
-                Hand over reserved warehouse cases at the counter, collect due
-                Cash/Card payment, and close dispatch cleanly.
+                Temporarily saved counter carts with reserved FEFO stock. Resume
+                any bill to continue billing or remove it to release reserved
+                stock.
               </p>
             </div>
             <div className="relative w-full sm:w-64">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <Input
-                value={pickupSearch}
-                onChange={(e) => setPickupSearch(e.target.value)}
-                placeholder="Search order # or customer..."
+                value={heldSearch}
+                onChange={(e) => setHeldSearch(e.target.value)}
+                placeholder="Search held bill # or customer..."
                 className="pl-9"
               />
             </div>
           </CardHeader>
           <CardContent className="p-0">
-            {pickupOrders.length === 0 ? (
+            {heldFeedback && (
+              <div
+                className={`mx-5 mt-4 flex items-center justify-between rounded-lg border px-3.5 py-2 text-xs font-medium ${
+                  heldFeedback.ok
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-rose-200 bg-rose-50 text-rose-800"
+                }`}
+              >
+                <span>{heldFeedback.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setHeldFeedback(null)}
+                  className="underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {heldBills.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-500">
-                No Confirmed or Picking &amp; Packing orders queued for pickup.
+                No held counter bills right now. Use &ldquo;Save / Hold Order&rdquo;
+                in Counter Checkout to park a customer&apos;s bill here.
               </div>
             ) : (
               <div className="divide-y divide-slate-100">
-                {pickupOrders.map((ord) => {
+                {heldBills.map((ord) => {
                   const cust = state.customers.find(
                     (c) => c.id === ord.customerId
                   );
+                  const isBusy = busyHoldId === ord.id;
                   return (
                     <div
                       key={ord.id}
                       className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div className="space-y-1">
+                      <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-xs font-bold text-[#163b6b]">
                             {ord.orderNumber}
                           </span>
-                          <span className="text-xs font-semibold text-slate-900">
+                          <span className="text-xs font-semibold text-slate-900 truncate">
                             {cust?.name ?? ord.customerId}
                           </span>
                           <StatusBadge status={ord.status} />
                           <StatusBadge status={ord.paymentType} />
                         </div>
                         <p className="text-[11px] text-slate-500">
-                          Order Date: {formatDate(ord.orderDate)} ·{" "}
+                          Saved: {formatDate(ord.orderDate)} ·{" "}
                           {ord.items
                             .map((i) => {
                               const p = state.products.find(
                                 (x) => x.id === i.productId
                               );
+                              if (i.unitPrice === 0 && i.unit === "Bottle") {
+                                return `${i.quantity} free ea ${p?.name ?? ""}`;
+                              }
                               return `${i.quantity} ${i.unit} ${p?.name ?? ""}`;
                             })
                             .join(", ")}
                         </p>
                       </div>
-                      <div className="flex items-center gap-4">
-                        <span className="text-sm font-bold text-slate-900 tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                        <span className="text-sm font-bold text-slate-900 tabular-nums mr-1.5">
                           {formatCurrency(ord.totalAmount)}
                         </span>
                         <Button
                           size="sm"
-                          variant="emerald"
-                          onClick={() => openPickupModal(ord)}
+                          variant="outline"
+                          disabled={isBusy}
+                          className="text-rose-600 hover:bg-rose-50 hover:text-rose-700"
+                          onClick={() => void handleRemoveHeldBill(ord)}
                         >
-                          <PackageCheck className="h-3.5 w-3.5" />
-                          Dispatch at Counter
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {isBusy ? "Removing..." : "Remove"}
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="default"
+                          disabled={isBusy}
+                          onClick={() => void handleResumeHeldBill(ord)}
+                        >
+                          <ArrowRight className="h-3.5 w-3.5" />
+                          Continue
                         </Button>
                       </div>
                     </div>
@@ -1147,206 +1966,367 @@ export function PosView() {
             )}
           </CardContent>
         </Card>
-      )}
-
-      {/* Counter Pickup Order Settlement Modal */}
-      <Modal
-        open={Boolean(pickupTarget)}
-        onClose={() => setPickupTarget(null)}
-        title={`Dispatch Order — ${pickupTarget?.orderNumber ?? ""}`}
-        description="Deducts reserved stock, posts invoice & payment if Cash, and generates pickup receipt."
-      >
-        {pickupTarget && (
-          <form onSubmit={handleConfirmPickupDispatch} className="space-y-4">
-            {formError && (
-              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-                {formError}
-              </div>
-            )}
-            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs space-y-1">
-              <p>
-                <strong>Customer:</strong>{" "}
-                {
-                  state.customers.find((c) => c.id === pickupTarget.customerId)
-                    ?.name
-                }
-              </p>
-              <p>
-                <strong>Terms:</strong> {pickupTarget.paymentType}
-              </p>
-              <p className="text-sm font-bold text-slate-900 tabular-nums pt-1">
-                {pickupNeedsPayment ? "Balance to Collect: " : "Order Total: "}
-                {formatCurrency(
-                  pickupNeedsPayment ? pickupDue : pickupTarget.totalAmount
-                )}
+      ) : tab === "credit" ? (
+        <Card>
+          <CardHeader className="border-b border-slate-100 pb-3">
+            <div>
+              <CardTitle>Credit Customer Receivables &amp; Counter Settlement</CardTitle>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Collect full or partial payments from Credit customers directly
+                at the counter and issue a payment receipt.
               </p>
             </div>
-
-            {pickupNeedsPayment && (
-              <div className="space-y-3">
-                <div>
-                  <Label>Settlement Method</Label>
-                  <Select
-                    value={pickupMethod}
-                    onChange={(e) =>
-                      setPickupMethod(
-                        e.target.value as "Cash" | "Card" | "Bank Transfer"
-                      )
-                    }
-                  >
-                    <option value="Cash">Cash</option>
-                    <option value="Card">Card</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
-                  </Select>
-                </div>
-                {pickupMethod === "Cash" ? (
-                  <div>
-                    <Label>Cash Tendered (LKR)</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      placeholder={String(pickupDue)}
-                      value={pickupTendered}
-                      onChange={(e) => setPickupTendered(e.target.value)}
-                    />
-                  </div>
-                ) : (
-                  <div>
-                    <Label>Reference</Label>
-                    <Input
-                      placeholder="Card / Bank reference"
-                      value={pickupRef}
-                      onChange={(e) => setPickupRef(e.target.value)}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => setPickupTarget(null)}
+            <div className="relative w-full sm:w-72">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+              <Input
+                value={creditSearch}
+                onChange={(e) => setCreditSearch(e.target.value)}
+                placeholder="Search customer, code, or invoice #..."
+                className="pl-9"
+              />
+            </div>
+          </CardHeader>
+          <CardContent className="p-0">
+            {creditFeedback && (
+              <div
+                className={`mx-5 mt-4 flex items-center justify-between rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                  creditFeedback.ok
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                    : "border-rose-200 bg-rose-50 text-rose-800"
+                }`}
               >
-                Cancel
-              </Button>
-              <Button type="submit" variant="emerald" disabled={submitting}>
-                {submitting ? "Dispatching..." : "Confirm Counter Dispatch"}
-              </Button>
+                <span>{creditFeedback.message}</span>
+                <button
+                  type="button"
+                  onClick={() => setCreditFeedback(null)}
+                  className="underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+            {creditCustomersWithDue.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-500">
+                No customers currently carry an outstanding credit balance.
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {creditCustomersWithDue.map(({ customer, openInvoices }) => (
+                  <div
+                    key={customer.id}
+                    className="flex flex-col gap-3 px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-bold text-[#163b6b]">
+                          {customer.code}
+                        </span>
+                        <span className="text-xs font-semibold text-slate-900">
+                          {customer.name}
+                        </span>
+                        <StatusBadge status={customer.paymentTerms} />
+                      </div>
+                      <p className="text-[11px] text-slate-500 tabular-nums">
+                        Credit Limit: {formatCurrency(customer.creditLimit)}
+                        {(customer.creditBalance ?? 0) > 0
+                          ? ` · Advance Credit Available: ${formatCurrency(customer.creditBalance ?? 0)}`
+                          : ""}
+                        {` · ${openInvoices.length} open invoice${openInvoices.length === 1 ? "" : "s"}`}
+                      </p>
+                      {openInvoices.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {openInvoices.slice(0, 4).map((inv) => {
+                            const invDue = Math.max(
+                              0,
+                              inv.totalAmount - inv.paidAmount
+                            );
+                            return (
+                              <button
+                                key={inv.id}
+                                type="button"
+                                onClick={() =>
+                                  openSettleCreditModal(customer.id, inv.id)
+                                }
+                                className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:border-[#163b6b] hover:bg-blue-50 cursor-pointer tabular-nums"
+                                title={`Click to settle ${inv.invoiceNumber}`}
+                              >
+                                <span className="font-mono font-semibold">
+                                  {inv.invoiceNumber}
+                                </span>
+                                : {formatCurrency(invDue)}
+                              </button>
+                            );
+                          })}
+                          {openInvoices.length > 4 && (
+                            <span className="text-[10px] text-slate-400 self-center">
+                              +{openInvoices.length - 4} more
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-3 shrink-0">
+                      <div className="text-right">
+                        <p className="text-[10px] uppercase tracking-wide text-slate-400">
+                          Balance Due
+                        </p>
+                        <p className="text-sm font-bold text-amber-700 tabular-nums">
+                          {formatCurrency(customer.outstandingBalance)}
+                        </p>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant="emerald"
+                        onClick={() => openSettleCreditModal(customer.id)}
+                      >
+                        <Banknote className="h-3.5 w-3.5" />
+                        Settle Credit Due
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : null}
+
+      {/* POS Credit Account Settlement Modal */}
+      <Modal
+        open={settleModalOpen}
+        onClose={() => {
+          if (settlingCredit) return;
+          setSettleModalOpen(false);
+        }}
+        title={`Settle Credit Account${settleCustomer ? ` · ${settleCustomer.name}` : ""}`}
+        description="Collect full or partial payment against a Credit customer's outstanding balance and generate a POS receipt."
+      >
+        <form onSubmit={handleSettleCreditSubmit} className="space-y-4 text-xs">
+          {settleError && (
+            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 font-medium text-rose-800">
+              {settleError}
             </div>
-          </form>
-        )}
+          )}
+
+          {settleCustomer && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 grid grid-cols-3 gap-2 text-[11px] tabular-nums">
+              <div>
+                <span className="text-slate-500 block">Outstanding Balance</span>
+                <span className="text-sm font-bold text-amber-700">
+                  {formatCurrency(settleCustomer.outstandingBalance)}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Open Invoices</span>
+                <span className="text-sm font-semibold text-slate-800">
+                  {settleOpenInvoices.length}
+                </span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">Advance Credit</span>
+                <span className="text-sm font-semibold text-emerald-700">
+                  {formatCurrency(settleCustomer.creditBalance ?? 0)}
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div>
+            <Label>Allocation Target</Label>
+            <Select
+              value={settleInvoiceId}
+              onChange={(e) => {
+                const nextInvId = e.target.value;
+                setSettleInvoiceId(nextInvId);
+                if (nextInvId === "AUTO_FIFO") {
+                  setSettleAmount(
+                    settleCustomer
+                      ? String(Math.max(0, settleCustomer.outstandingBalance))
+                      : ""
+                  );
+                } else {
+                  const inv = settleOpenInvoices.find((i) => i.id === nextInvId);
+                  if (inv) {
+                    setSettleAmount(
+                      String(Math.max(0, inv.totalAmount - inv.paidAmount))
+                    );
+                  }
+                }
+              }}
+            >
+              <option value="AUTO_FIFO">
+                Auto-Allocate Oldest Invoices First (FIFO)
+              </option>
+              {settleOpenInvoices.map((inv) => {
+                const due = Math.max(0, inv.totalAmount - inv.paidAmount);
+                return (
+                  <option key={inv.id} value={inv.id}>
+                    {inv.invoiceNumber} — Due {formatCurrency(due)} (
+                    {formatDate(inv.issueDate)})
+                  </option>
+                );
+              })}
+            </Select>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <Label>Payment Method *</Label>
+              <Select
+                value={settleMethod}
+                onChange={(e) =>
+                  setSettleMethod(e.target.value as PaymentMethod)
+                }
+              >
+                <option value="Cash">Cash</option>
+                <option value="Card">Card</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+                <option value="Cheque">Cheque</option>
+                <option value="Online Payment">Online Payment</option>
+                <option
+                  value="Customer Credit"
+                  disabled={(settleCustomer?.creditBalance ?? 0) <= 0}
+                >
+                  Customer Credit (
+                  {formatCurrency(settleCustomer?.creditBalance ?? 0)})
+                </option>
+              </Select>
+            </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <Label className="mb-0">Amount Received (LKR) *</Label>
+                {settleCustomer && settleCustomer.outstandingBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettleInvoiceId("AUTO_FIFO");
+                      setSettleAmount(
+                        String(settleCustomer.outstandingBalance)
+                      );
+                    }}
+                    className="text-[11px] font-semibold text-[#163b6b] hover:underline cursor-pointer"
+                  >
+                    Full Balance
+                  </button>
+                )}
+              </div>
+              <Input
+                type="number"
+                min={0.01}
+                step="0.01"
+                required
+                value={settleAmount}
+                onChange={(e) => setSettleAmount(e.target.value)}
+              />
+            </div>
+
+            {settleMethod === "Cash" && (
+              <div>
+                <Label>Cash Tendered (LKR)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  placeholder={settleAmount || "Exact cash"}
+                  value={settleTendered}
+                  onChange={(e) => setSettleTendered(e.target.value)}
+                />
+                {settleTendered !== "" && (
+                  <p className="mt-1 text-[11px] font-semibold text-emerald-700 tabular-nums">
+                    Change Due: {formatCurrency(settleChangeDue)}
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div className={settleMethod === "Cash" ? "" : "sm:col-span-2"}>
+              <Label>Reference / Cheque / Slip #</Label>
+              <Input
+                value={settleRef}
+                onChange={(e) => setSettleRef(e.target.value)}
+                placeholder="e.g. Counter cash receipt or bank transfer ref"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={settlingCredit}
+              onClick={() => setSettleModalOpen(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="emerald"
+              disabled={settlingCredit}
+            >
+              <Banknote className="h-3.5 w-3.5" />
+              {settlingCredit ? "Settling..." : "Collect & Print Receipt"}
+            </Button>
+          </div>
+        </form>
       </Modal>
 
-      {/* Printable POS Receipt Modal */}
+      {/* Printable POS Bill / Invoice Modal */}
       <Modal
         open={Boolean(receipt)}
-        onClose={() => setReceipt(null)}
-        title={receipt?.invoiceNumber ? `POS Receipt — ${receipt.invoiceNumber}` : "POS Receipt"}
-        size="md"
+        onClose={() => {
+          if (submitting || exportingPdf) return;
+          setReceiptError(null);
+          setReceipt(null);
+        }}
+        title={
+          receipt?.pendingCommit
+            ? "POS Bill Preview"
+            : `Invoice ${receipt?.invoiceData.refNumber ?? ""}`
+        }
+        size="2xl"
         printable
       >
         {receipt && (
           <div className="space-y-4 text-xs">
-            <div className="text-center border-b border-dashed border-slate-300 pb-3">
-              <p className="text-sm font-bold text-slate-900">
-                {state.settings.companyName}
-              </p>
-              <p className="text-slate-500">{state.settings.warehouseName}</p>
-              {state.settings.warehouseAddress && (
-                <p className="text-[11px] text-slate-400">
-                  {state.settings.warehouseAddress}
-                </p>
-              )}
-              <p className="mt-1 font-semibold text-emerald-700">
-                {receipt.title}
-              </p>
-            </div>
+            {receiptError && (
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 no-print">
+                {receiptError}
+              </div>
+            )}
 
-            <div className="space-y-1 text-[11px]">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Order #</span>
-                <span className="font-mono font-semibold">{receipt.orderNumber}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Invoice #</span>
-                <span className="font-mono font-semibold">{receipt.invoiceNumber}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Customer</span>
-                <span className="font-medium">{receipt.customerName}</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Settlement</span>
-                <span className="font-medium">{receipt.paymentMethod}</span>
-              </div>
-              {receipt.reference && (
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Reference</span>
-                  <span className="font-mono">{receipt.reference}</span>
-                </div>
-              )}
-            </div>
+            <SamsonsInvoiceDocument data={receipt.invoiceData} />
 
-            <div className="border-y border-dashed border-slate-300 py-2 space-y-1.5">
-              {receipt.items.map((it, idx) => (
-                <div key={idx} className="flex justify-between gap-2">
-                  <span>
-                    {it.name} × {it.quantity} {it.unit}
-                  </span>
-                  <span className="font-semibold tabular-nums shrink-0">
-                    {formatCurrency(it.lineTotal)}
-                  </span>
-                </div>
-              ))}
-            </div>
-
-            <div className="space-y-1 text-xs">
-              {(receipt.discountAmount ?? 0) > 0 && (
-                <div className="flex justify-between text-emerald-700">
-                  <span>Discount Applied</span>
-                  <span className="tabular-nums">
-                    -{formatCurrency(receipt.discountAmount ?? 0)}
-                  </span>
-                </div>
-              )}
-              <div className="flex justify-between font-bold text-sm text-slate-900">
-                <span>Total</span>
-                <span className="tabular-nums">
-                  {formatCurrency(receipt.totalAmount)}
-                </span>
-              </div>
-              {receipt.amountTendered !== undefined && (
-                <>
-                  <div className="flex justify-between text-slate-600">
-                    <span>Cash Tendered</span>
-                    <span className="tabular-nums">
-                      {formatCurrency(receipt.amountTendered)}
-                    </span>
-                  </div>
-                  <div className="flex justify-between font-bold text-emerald-700">
-                    <span>Change Due</span>
-                    <span className="tabular-nums">
-                      {formatCurrency(receipt.changeDue)}
-                    </span>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-2 no-print">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 no-print">
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setReceipt(null)}
+                disabled={Boolean(submitting) || exportingPdf}
+                onClick={() => {
+                  setReceiptError(null);
+                  setReceipt(null);
+                }}
               >
                 Close
               </Button>
-              <Button type="button" onClick={() => window.print()}>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={Boolean(submitting) || exportingPdf}
+                onClick={() => void handleExportReceiptPdf()}
+              >
+                <Download className="h-4 w-4" />
+                {exportingPdf ? "Exporting PDF..." : "Export PDF"}
+              </Button>
+              <Button
+                type="button"
+                variant="emerald"
+                disabled={Boolean(submitting) || exportingPdf}
+                onClick={() => void handlePrintReceipt()}
+              >
                 <Printer className="h-4 w-4" />
-                Print Receipt
+                {submitting === "checkout"
+                  ? "Finalizing & Printing..."
+                  : "Print Receipt"}
               </Button>
             </div>
           </div>

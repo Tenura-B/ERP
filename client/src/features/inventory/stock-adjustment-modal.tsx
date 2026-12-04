@@ -402,7 +402,7 @@ function StockAdjustmentContent({
               <option value="">Select beverage product...</option>
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.brand} · {p.bottlesPerCase} btl/cs)
+                  {p.name} ({p.brand} · {p.bottlesPerCase} ea/cs)
                 </option>
               ))}
             </Select>
@@ -438,7 +438,7 @@ function StockAdjustmentContent({
                     disabled={isDeduct && avail <= 0}
                   >
                     {b.batchNumber} · Exp {b.expiryDate} ·{" "}
-                    {b.onHandBottles} btl on hand ({avail} avail)
+                    {b.onHandBottles} ea on hand ({avail} avail)
                   </option>
                 );
               })}
@@ -532,7 +532,7 @@ function StockAdjustmentContent({
                 )}
               >
                 {u === "Case"
-                  ? `Cases (${bottlesPerCase} btl)`
+                  ? `Cases (${bottlesPerCase} ea)`
                   : "Individual Bottles"}
               </button>
             ))}
@@ -587,13 +587,13 @@ function StockAdjustmentContent({
                   <p className="text-[11px] opacity-90">
                     Total Product Stock:{" "}
                     <strong>
-                      {beforeSplit.fullCases} cs {beforeSplit.looseBottles} btl
+                      {beforeSplit.fullCases} cs {beforeSplit.looseBottles} ea
                     </strong>{" "}
                     →{" "}
                     <strong>
-                      {afterSplit.fullCases} cs {afterSplit.looseBottles} btl
+                      {afterSplit.fullCases} cs {afterSplit.looseBottles} ea
                     </strong>{" "}
-                    ({formatNumber(Math.max(0, afterTotalBottles))} btl)
+                    ({formatNumber(Math.max(0, afterTotalBottles))} ea)
                   </p>
                 </div>
               ) : (

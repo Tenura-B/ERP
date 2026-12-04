@@ -117,7 +117,7 @@ export function TopProductsPieChart({ items }: { items: TopProductSlice[] }) {
           <div className="pointer-events-none absolute -top-1 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-lg bg-[#163b6b] px-2.5 py-1.5 text-[11px] text-white shadow-md tabular-nums">
             <p className="font-semibold">{activeSlice.name}</p>
             <p className="text-slate-200">
-              {formatCurrency(activeSlice.revenue)} · {formatNumber(activeSlice.units)} btl
+              {formatCurrency(activeSlice.revenue)} · {formatNumber(activeSlice.units)} ea
             </p>
           </div>
         )}

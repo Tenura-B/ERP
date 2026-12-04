@@ -2,295 +2,328 @@
 
 import * as React from "react";
 import {
+  AlertTriangle,
+  Banknote,
   CheckCircle2,
-  Edit3,
-  FileText,
+  Download,
+  Eye,
+  Inbox,
   Plus,
-  Receipt,
+  Printer,
   Search,
-  Trash2,
+  TrendingUp,
+  X,
 } from "lucide-react";
 import { useErp } from "@/store/erp-store";
-import type { OrderLineItem, SalesOrder } from "@/types/erp";
-import { PageHeader, Tabs } from "@/components/ui/page-header";
+import type { SalesOrder } from "@/types/erp";
+import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input, Label, Select, Textarea } from "@/components/ui/form-controls";
+import { Input, Select } from "@/components/ui/form-controls";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
-import { formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
+import { SamsonsInvoiceDocument } from "@/components/invoices/samsons-invoice-document";
+import { buildOrderDocData } from "@/lib/samsons-invoice-mapper";
+import { downloadSamsonsInvoicePdf } from "@/lib/samsons-invoice-pdf";
+import { RowActionMenu } from "@/components/ui/table-controls";
+import { useLocalTodayIso } from "@/lib/use-local-today";
+import { formatCurrency, formatDate, formatNumber } from "@/lib/utils";
+import { OrderFormModal } from "./order-form-modal";
+import { OrderDetailDrawer } from "./order-detail-drawer";
+
+/* Order classification — one place so list, cards and chips agree. */
+const TO_CONFIRM = [
+  "Draft",
+  "Quotation",
+  "Pending Approval",
+  "Pending Confirmation",
+  "On Hold",
+];
+const TO_COMPLETE = ["Confirmed", "Dispatched", "Delivered", "Partially Delivered"];
+const CLOSED_NEGATIVE = ["Cancelled", "Rejected"];
+
+type PaymentState = "Paid" | "Part-paid" | "Unpaid" | "Overdue" | "—";
+type ViewId =
+  | "all"
+  | "confirm"
+  | "complete"
+  | "unpaid"
+  | "overdue"
+  | "quotations"
+  | "cancelled";
+
+const PAYMENT_TONE: Record<PaymentState, string> = {
+  Paid: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+  "Part-paid": "bg-amber-50 text-amber-700 ring-amber-200",
+  Unpaid: "bg-slate-100 text-slate-700 ring-slate-200",
+  Overdue: "bg-rose-50 text-rose-700 ring-rose-200",
+  "—": "bg-transparent text-slate-400 ring-transparent",
+};
+
+interface Toast {
+  id: number;
+  ok: boolean;
+  message: string;
+}
 
 export function OrdersView() {
-  const {
-    state,
-    hasPermission,
-    getProductStock,
-    createOrder,
-    updateOrder,
-    advanceOrderStatus,
-    convertOrderToInvoice,
-  } = useErp();
-
+  const { state, hasPermission } = useErp();
   const canWrite = hasPermission("orders:write");
-  const canInvoice = hasPermission("invoices:write");
+  const todayIso = useLocalTodayIso();
 
-  const [tab, setTab] = React.useState<string>("All");
+  const [view, setView] = React.useState<ViewId>("all");
   const [search, setSearch] = React.useState("");
-  const [createOpen, setCreateOpen] = React.useState(false);
-  const [editingOrderId, setEditingOrderId] = React.useState<string | null>(
-    null
-  );
-  const [selectedOrder, setSelectedOrder] = React.useState<SalesOrder | null>(
-    null
-  );
-  const [feedback, setFeedback] = React.useState<{
-    ok: boolean;
-    message: string;
-  } | null>(null);
-  const [formError, setFormError] = React.useState<string | null>(null);
-  const [submitting, setSubmitting] = React.useState(false);
-  const [busyOrderId, setBusyOrderId] = React.useState<string | null>(null);
+  const [customerFilter, setCustomerFilter] = React.useState("All");
 
-  // Create / edit order form (starts empty on new orders)
-  const [orderType, setOrderType] = React.useState<"Sales Order" | "Quotation">(
-    "Sales Order"
-  );
-  const [customerId, setCustomerId] = React.useState("");
-  const [deliveryDate, setDeliveryDate] = React.useState("");
-  const [paymentType, setPaymentType] = React.useState<"Cash" | "Credit">(
-    "Credit"
-  );
-  const [notes, setNotes] = React.useState("");
-  const [lines, setLines] = React.useState<OrderLineItem[]>([]);
+  const [formOpen, setFormOpen] = React.useState(false);
+  const [editingOrder, setEditingOrder] = React.useState<SalesOrder | null>(null);
+  const [selectedOrder, setSelectedOrder] = React.useState<SalesOrder | null>(null);
+  const [billPreviewOrder, setBillPreviewOrder] = React.useState<SalesOrder | null>(null);
+  const [exportingBillPdf, setExportingBillPdf] = React.useState(false);
 
-  const selectableCustomers = React.useMemo(
-    () =>
-      state.customers.filter(
-        (c) => c.active !== false && c.category !== "Walk-In Retail"
-      ),
+  /* toasts */
+  const [toasts, setToasts] = React.useState<Toast[]>([]);
+  const pushToast = React.useCallback((res: { ok: boolean; message: string }) => {
+    const id = Date.now() + Math.random();
+    setToasts((t) => [...t, { id, ok: res.ok, message: res.message }]);
+    window.setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), 4500);
+  }, []);
+
+  /* keyboard: N = new order, / = search */
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  React.useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing =
+        el &&
+        (el.tagName === "INPUT" ||
+          el.tagName === "TEXTAREA" ||
+          el.tagName === "SELECT" ||
+          el.isContentEditable);
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (formOpen || selectedOrder || billPreviewOrder) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if ((e.key === "n" || e.key === "N") && canWrite) {
+        e.preventDefault();
+        setEditingOrder(null);
+        setFormOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [canWrite, formOpen, selectedOrder, billPreviewOrder]);
+
+  const invoiceById = React.useMemo(
+    () => new Map(state.invoices.map((i) => [i.id, i])),
+    [state.invoices]
+  );
+  const customerById = React.useMemo(
+    () => new Map(state.customers.map((c) => [c.id, c])),
     [state.customers]
   );
 
-  const activeProducts = React.useMemo(
-    () => state.products.filter((p) => p.active !== false),
-    [state.products]
+  const isCommercial = React.useCallback(
+    (o: SalesOrder) =>
+      o.orderType === "Sales Order" &&
+      !TO_CONFIRM.includes(o.status) &&
+      !CLOSED_NEGATIVE.includes(o.status),
+    []
   );
 
-  const selectedCustomer = state.customers.find((c) => c.id === customerId);
+  /** Amount the customer still owes on this order. */
+  const getBalance = React.useCallback(
+    (o: SalesOrder): number => {
+      if (!isCommercial(o)) return 0;
+      const inv = o.invoiceId ? invoiceById.get(o.invoiceId) : undefined;
+      if (inv) {
+        if (inv.status === "Voided") return 0;
+        return Math.max(
+          0,
+          inv.totalAmount - inv.paidAmount - (inv.creditNoteAmount ?? 0)
+        );
+      }
+      return Math.max(0, o.totalAmount - (o.advancePaymentAmount ?? 0));
+    },
+    [invoiceById, isCommercial]
+  );
+
+  const getPayment = React.useCallback(
+    (o: SalesOrder): PaymentState => {
+      if (!isCommercial(o)) return "—";
+      const inv = o.invoiceId ? invoiceById.get(o.invoiceId) : undefined;
+      if (inv?.status === "Voided") return "—";
+      if (inv?.status === "Overdue") return "Overdue";
+      if (getBalance(o) <= 0) return "Paid";
+      const paid = inv ? inv.paidAmount : (o.advancePaymentAmount ?? 0);
+      return paid > 0 ? "Part-paid" : "Unpaid";
+    },
+    [invoiceById, getBalance, isCommercial]
+  );
+
+  const matchesView = React.useCallback(
+    (o: SalesOrder, v: ViewId) => {
+      switch (v) {
+        case "confirm":
+          return o.orderType !== "Quotation" && TO_CONFIRM.includes(o.status);
+        case "complete":
+          return TO_COMPLETE.includes(o.status);
+        case "unpaid":
+          return getBalance(o) > 0;
+        case "overdue":
+          return getPayment(o) === "Overdue";
+        case "quotations":
+          return o.orderType === "Quotation" && !CLOSED_NEGATIVE.includes(o.status);
+        case "cancelled":
+          return CLOSED_NEGATIVE.includes(o.status);
+        default:
+          return true;
+      }
+    },
+    [getBalance, getPayment]
+  );
+
+  const sortedOrders = React.useMemo(
+    () =>
+      [...state.orders].sort((a, b) =>
+        (b.orderDate + b.orderNumber).localeCompare(a.orderDate + a.orderNumber)
+      ),
+    [state.orders]
+  );
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    return state.orders.filter((o) => {
-      if (tab === "Quotations" && o.orderType !== "Quotation") return false;
-      if (tab !== "All" && tab !== "Quotations" && o.status !== tab) {
-        return false;
-      }
+    return sortedOrders.filter((o) => {
+      if (!matchesView(o, view)) return false;
+      if (customerFilter !== "All" && o.customerId !== customerFilter) return false;
       if (!q) return true;
-      const cust = state.customers.find((c) => c.id === o.customerId);
+      const cust = customerById.get(o.customerId);
       return (
         o.orderNumber.toLowerCase().includes(q) ||
-        (cust?.name.toLowerCase().includes(q) ?? false)
+        (cust?.name.toLowerCase().includes(q) ?? false) ||
+        (cust?.code.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [state.orders, state.customers, tab, search]);
+  }, [sortedOrders, view, customerFilter, search, customerById, matchesView]);
 
-  const computeUnitPrice = (
-    prodId: string,
-    unit: "Case" | "Bottle",
-    custId: string
-  ) => {
-    const prod = state.products.find((p) => p.id === prodId);
-    if (!prod) return 0;
-    if (unit === "Bottle") return prod.sellingPricePerBottle;
-    return (custId ? prod.customerPrices?.[custId] : undefined) ?? prod.wholesalePricePerCase;
-  };
-
-  const openNewOrderModal = () => {
-    setFeedback(null);
-    setFormError(null);
-    setEditingOrderId(null);
-    setOrderType("Sales Order");
-    setCustomerId("");
-    setDeliveryDate(localTodayIso());
-    setPaymentType("Credit");
-    setNotes("");
-    setLines([
-      {
-        productId: "",
-        unit: "Case",
-        quantity: 1,
-        deliveredQty: 0,
-        unitPrice: 0,
-        discountPct: 0,
-      },
-    ]);
-    setCreateOpen(true);
-  };
-
-  const openEditOrderModal = (order: SalesOrder) => {
-    setFeedback(null);
-    setFormError(null);
-    setEditingOrderId(order.id);
-    setOrderType(order.orderType);
-    setCustomerId(order.customerId);
-    setDeliveryDate(order.deliveryDate);
-    setPaymentType(order.paymentType);
-    setNotes(order.notes ?? "");
-    setLines(
-      order.items.map((it) => ({
-        productId: it.productId,
-        unit: it.unit,
-        quantity: it.quantity,
-        deliveredQty: it.deliveredQty,
-        unitPrice: it.unitPrice,
-        discountPct: it.discountPct,
-      }))
-    );
-    setSelectedOrder(null);
-    setCreateOpen(true);
-  };
-
-  const addLine = () => {
-    setLines((prev) => [
-      ...prev,
-      {
-        productId: "",
-        unit: "Case",
-        quantity: 1,
-        deliveredQty: 0,
-        unitPrice: 0,
-        discountPct: selectedCustomer?.customDiscountPct ?? 0,
-      },
-    ]);
-  };
-
-  const updateLine = (idx: number, patch: Partial<OrderLineItem>) => {
-    setLines((prev) =>
-      prev.map((line, i) => {
-        if (i !== idx) return line;
-        const next = { ...line, ...patch };
-        if (patch.productId !== undefined || patch.unit !== undefined) {
-          next.unitPrice = computeUnitPrice(
-            next.productId,
-            next.unit,
-            customerId
-          );
-        }
-        return next;
-      })
-    );
-  };
-
-  const taxRatePct = state.settings.taxRatePct ?? 0;
-  const draftNetSubtotal = lines.reduce(
-    (sum, l) => sum + l.quantity * l.unitPrice * (1 - l.discountPct / 100),
-    0
-  );
-  const draftTax =
-    Math.round(draftNetSubtotal * (taxRatePct / 100) * 100) / 100;
-  const draftGrandTotal = Math.round((draftNetSubtotal + draftTax) * 100) / 100;
-
-  const handleSubmitOrder = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-
-    if (!customerId) {
-      setFormError("Please select a customer.");
-      return;
-    }
-    const cleanLines = lines.filter((l) => l.productId && l.quantity > 0);
-    if (cleanLines.length === 0) {
-      setFormError("Please select at least one beverage product line item.");
-      return;
-    }
-    if (lines.some((l) => !l.productId)) {
-      setFormError("Every line item must have a beverage product selected.");
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const payload = {
-        orderType,
-        customerId,
-        deliveryDate,
-        paymentType,
-        items: cleanLines,
-        notes,
-      };
-      const res = editingOrderId
-        ? await updateOrder(editingOrderId, payload)
-        : await createOrder(payload);
-      if (res.ok) {
-        setFeedback(res);
-        setCreateOpen(false);
-        setEditingOrderId(null);
-        setNotes("");
-      } else {
-        setFormError(res.message);
+  const kpis = React.useMemo(() => {
+    let todaySales = 0;
+    let todayCount = 0;
+    let unpaid = 0;
+    let unpaidCount = 0;
+    let overdue = 0;
+    let overdueCount = 0;
+    let toConfirm = 0;
+    for (const o of state.orders) {
+      if (o.orderType !== "Quotation" && TO_CONFIRM.includes(o.status)) toConfirm++;
+      if (!isCommercial(o)) continue;
+      if (o.orderDate === todayIso) {
+        todaySales += o.totalAmount;
+        todayCount++;
       }
-    } finally {
-      setSubmitting(false);
+      const bal = getBalance(o);
+      if (bal > 0) {
+        unpaid += bal;
+        unpaidCount++;
+        if (getPayment(o) === "Overdue") {
+          overdue += bal;
+          overdueCount++;
+        }
+      }
     }
-  };
+    return { todaySales, todayCount, unpaid, unpaidCount, overdue, overdueCount, toConfirm };
+  }, [state.orders, todayIso, isCommercial, getBalance, getPayment]);
 
-  const runRowAction = async (
-    orderId: string,
-    fn: () => Promise<{ ok: boolean; message: string }>
-  ) => {
-    if (busyOrderId) return;
-    setBusyOrderId(orderId);
-    try {
-      setFeedback(await fn());
-    } finally {
-      setBusyOrderId(null);
-    }
+  const views: { id: ViewId; label: string }[] = [
+    { id: "all", label: "All" },
+    { id: "confirm", label: "To confirm" },
+    { id: "complete", label: "To checkout / complete" },
+    { id: "unpaid", label: "Unpaid" },
+    { id: "overdue", label: "Overdue" },
+    { id: "quotations", label: "Quotations" },
+    { id: "cancelled", label: "Cancelled" },
+  ];
+
+  const viewCounts = React.useMemo(
+    () =>
+      Object.fromEntries(
+        views.map((v) => [v.id, state.orders.filter((o) => matchesView(o, v.id)).length])
+      ) as Record<ViewId, number>,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [state.orders, matchesView]
+  );
+
+  const handleExportCsv = () => {
+    const headers = ["Order #", "Type", "Customer", "Date", "Total", "Balance", "Status", "Payment"];
+    const esc = (v: unknown) => {
+      const s = String(v ?? "");
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const rows = filtered.map((o) =>
+      [
+        o.orderNumber,
+        o.orderType,
+        customerById.get(o.customerId)?.name ?? o.customerId,
+        o.orderDate,
+        o.totalAmount,
+        getBalance(o),
+        o.status,
+        getPayment(o),
+      ]
+        .map(esc)
+        .join(",")
+    );
+    const blob = new Blob([[headers.join(","), ...rows].join("\n")], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `drinkflow-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const columns: ColumnDef<SalesOrder>[] = [
     {
       key: "orderNumber",
-      header: "Order / Quote #",
+      header: "Order #",
+      sortValue: (o) => o.orderNumber,
       cell: (o) => (
-        <div>
-          <p className="font-mono font-semibold text-slate-900">
-            {o.orderNumber}
+        <div className="whitespace-nowrap">
+          <p className="font-mono font-semibold text-slate-900">{o.orderNumber}</p>
+          <p className="text-[11px] text-slate-400">
+            {o.orderType === "Quotation"
+              ? "Quotation"
+              : o.channel === "POS"
+                ? "Counter sale"
+                : "Sales order"}
           </p>
-          <p className="text-[11px] text-slate-400">{o.orderType}</p>
         </div>
       ),
     },
     {
       key: "customer",
       header: "Customer",
-      cell: (o) => {
-        const cust = state.customers.find((c) => c.id === o.customerId);
-        return (
-          <div>
-            <p className="font-medium text-slate-900">{cust?.name ?? o.customerId}</p>
-            <p className="text-[11px] text-slate-500">
-              {cust?.category} · {o.paymentType}
-            </p>
-          </div>
-        );
-      },
-    },
-    {
-      key: "delivery",
-      header: "Delivery Date",
-      sortValue: (o) => o.deliveryDate,
-      cell: (o) => formatDate(o.deliveryDate),
-    },
-    {
-      key: "items",
-      header: "Lines / Qty",
-      align: "center",
+      sortValue: (o) => customerById.get(o.customerId)?.name ?? "",
       cell: (o) => (
-        <span className="tabular-nums text-slate-700">
-          {o.items.length} SKU ({o.items.reduce((s, i) => s + i.quantity, 0)} units)
-        </span>
+        <div className="max-w-[220px]">
+          <p className="truncate font-medium text-slate-900">
+            {customerById.get(o.customerId)?.name ?? o.customerId}
+          </p>
+          <p className="truncate text-[11px] text-slate-500">{o.paymentType}</p>
+        </div>
+      ),
+    },
+    {
+      key: "date",
+      header: "Date",
+      sortValue: (o) => o.orderDate,
+      cell: (o) => (
+        <span className="whitespace-nowrap text-slate-700">{formatDate(o.orderDate)}</span>
       ),
     },
     {
@@ -299,10 +332,29 @@ export function OrdersView() {
       align: "right",
       sortValue: (o) => o.totalAmount,
       cell: (o) => (
-        <span className="font-semibold text-slate-900 tabular-nums">
+        <span className="whitespace-nowrap font-semibold tabular-nums text-slate-900">
           {formatCurrency(o.totalAmount)}
         </span>
       ),
+    },
+    {
+      key: "balance",
+      header: "Balance",
+      align: "right",
+      className: "pr-6",
+      sortValue: (o) => getBalance(o),
+      cell: (o) => {
+        const bal = getBalance(o);
+        return (
+          <span
+            className={`whitespace-nowrap tabular-nums ${
+              bal > 0 ? "font-semibold text-slate-900" : "text-slate-400"
+            }`}
+          >
+            {bal > 0 ? formatCurrency(bal) : "—"}
+          </span>
+        );
+      },
     },
     {
       key: "status",
@@ -311,574 +363,345 @@ export function OrdersView() {
       cell: (o) => <StatusBadge status={o.status} />,
     },
     {
+      key: "payment",
+      header: "Payment",
+      sortValue: (o) => getPayment(o),
+      cell: (o) => {
+        const p = getPayment(o);
+        return (
+          <span
+            className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ring-1 ring-inset ${PAYMENT_TONE[p]}`}
+          >
+            {p}
+          </span>
+        );
+      },
+    },
+    {
       key: "actions",
       header: "",
       align: "right",
       cell: (o) => (
-        <div
-          className="flex items-center justify-end gap-1.5"
-          onClick={(e) => e.stopPropagation()}
-        >
-          {canWrite && o.status === "Quotation" && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busyOrderId === o.id}
-              onClick={() =>
-                runRowAction(o.id, () => advanceOrderStatus(o.id, "Confirmed"))
-              }
-            >
-              Confirm
-            </Button>
-          )}
-          {canWrite && o.status === "Confirmed" && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busyOrderId === o.id}
-              onClick={() =>
-                runRowAction(o.id, () =>
-                  advanceOrderStatus(o.id, "Picking & Packing")
-                )
-              }
-            >
-              Pick
-            </Button>
-          )}
-          {canWrite && o.status === "Picking & Packing" && (
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={busyOrderId === o.id}
-              onClick={() =>
-                runRowAction(o.id, () => advanceOrderStatus(o.id, "Dispatched"))
-              }
-            >
-              Dispatch
-            </Button>
-          )}
-          {canInvoice &&
-            !o.invoiceId &&
-            o.orderType === "Sales Order" &&
-            o.status !== "Cancelled" && (
-              <Button
-                size="sm"
-                variant="emerald"
-                disabled={busyOrderId === o.id}
-                onClick={() =>
-                  runRowAction(o.id, () => convertOrderToInvoice(o.id))
-                }
-              >
-                <Receipt className="h-3.5 w-3.5" />
-                Invoice
-              </Button>
-            )}
+        <div onClick={(e) => e.stopPropagation()}>
+          <RowActionMenu
+            menuLabel="Order options"
+            primaryAction={null}
+            items={[
+              {
+                label: "Open order",
+                icon: <Eye className="h-3.5 w-3.5 text-slate-500" />,
+                onClick: () => setSelectedOrder(o),
+              },
+              {
+                label: o.invoiceId ? "Print invoice / PDF" : "Print bill / PDF",
+                icon: <Printer className="h-3.5 w-3.5 text-slate-500" />,
+                onClick: () => setBillPreviewOrder(o),
+              },
+            ]}
+          />
         </div>
       ),
     },
   ];
 
-  const activeOrderDetail = selectedOrder
-    ? state.orders.find((o) => o.id === selectedOrder.id) ?? selectedOrder
+  const filtersActive = view !== "all" || search.trim() !== "" || customerFilter !== "All";
+  const openNew = () => {
+    setEditingOrder(null);
+    setFormOpen(true);
+  };
+
+  const kpiButton = (target: ViewId, node: React.ReactNode) => (
+    <button
+      type="button"
+      onClick={() => setView(target)}
+      className={`cursor-pointer rounded-xl text-left transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#163b6b] ${
+        view === target && target !== "all" ? "ring-2 ring-[#163b6b]/40" : "hover:-translate-y-0.5"
+      }`}
+    >
+      {node}
+    </button>
+  );
+
+  const liveBillOrder = billPreviewOrder
+    ? state.orders.find((o) => o.id === billPreviewOrder.id) ?? billPreviewOrder
+    : null;
+  const billInvoice = liveBillOrder?.invoiceId
+    ? invoiceById.get(liveBillOrder.invoiceId)
+    : undefined;
+  const billDocData = liveBillOrder
+    ? buildOrderDocData({
+        order: liveBillOrder,
+        invoice: billInvoice,
+        customer: customerById.get(liveBillOrder.customerId),
+        products: state.products,
+      })
     : null;
 
   return (
     <div className="space-y-5">
       <PageHeader
-        title="Sales & Order Management"
-        description="Process wholesale customer orders and quotations with FEFO inventory reservation and credit limit enforcement."
+        title="Sales & Orders"
+        description="Create orders, confirm them, check out at the counter and see what's still unpaid."
         actions={
-          canWrite ? (
-            <Button onClick={openNewOrderModal}>
-              <Plus className="h-4 w-4" />
-              New Order / Quotation
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="outline" size="sm" onClick={handleExportCsv}>
+              <Download className="h-3.5 w-3.5" />
+              Export
             </Button>
-          ) : undefined
+            {canWrite && (
+              <Button onClick={openNew} title="New order (N)">
+                <Plus className="h-4 w-4" />
+                New Order
+              </Button>
+            )}
+          </div>
         }
       />
 
-      {feedback && (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-4 py-2.5 text-xs font-medium ${feedback.ok
-            ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-            : "border-rose-200 bg-rose-50 text-rose-800"
-            }`}
-        >
-          <span>{feedback.message}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-        <KpiCard
-          title="Confirmed & Picking"
-          value={String(
-            state.orders.filter((o) =>
-              ["Confirmed", "Picking & Packing"].includes(o.status)
-            ).length
-          )}
-          sublabel="Orders with stock reserved (no double deduction)"
-          icon={FileText}
-          tone="navy"
-        />
-        <KpiCard
-          title="Dispatched / Delivered"
-          value={String(
-            state.orders.filter((o) =>
-              ["Dispatched", "Delivered", "Partially Delivered"].includes(o.status)
-            ).length
-          )}
-          sublabel="Orders issued from central warehouse"
-          icon={CheckCircle2}
-          tone="emerald"
-        />
-        <KpiCard
-          title="Open Quotations"
-          value={String(
-            state.orders.filter((o) => o.orderType === "Quotation").length
-          )}
-          sublabel="Awaiting customer approval"
-          icon={Receipt}
-          tone="purple"
-        />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {kpiButton(
+          "all",
+          <KpiCard
+            title="Today's sales"
+            value={formatCurrency(kpis.todaySales)}
+            sublabel={`${kpis.todayCount} order${kpis.todayCount === 1 ? "" : "s"} today`}
+            icon={TrendingUp}
+            tone="emerald"
+          />
+        )}
+        {kpiButton(
+          "confirm",
+          <KpiCard
+            title="To confirm"
+            value={formatNumber(kpis.toConfirm)}
+            sublabel="Drafts, approvals & on hold"
+            icon={CheckCircle2}
+            tone="amber"
+          />
+        )}
+        {kpiButton(
+          "unpaid",
+          <KpiCard
+            title="Unpaid balance"
+            value={formatCurrency(kpis.unpaid)}
+            sublabel={`${kpis.unpaidCount} order${kpis.unpaidCount === 1 ? "" : "s"} with balance`}
+            icon={Banknote}
+            tone="navy"
+          />
+        )}
+        {kpiButton(
+          "overdue",
+          <KpiCard
+            title="Overdue"
+            value={formatCurrency(kpis.overdue)}
+            sublabel={`${kpis.overdueCount} overdue invoice${kpis.overdueCount === 1 ? "" : "s"}`}
+            icon={AlertTriangle}
+            tone="purple"
+          />
+        )}
       </div>
 
       <Card>
-        <CardContent className="pt-5 space-y-4">
-          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-            <Tabs
-              active={tab}
-              onChange={setTab}
-              tabs={[
-                { id: "All", label: "All", count: state.orders.length },
-                { id: "Confirmed", label: "Confirmed" },
-                { id: "Picking & Packing", label: "Picking" },
-                { id: "Dispatched", label: "Dispatched" },
-                { id: "Delivered", label: "Delivered" },
-                { id: "Quotations", label: "Quotations" },
-              ]}
-            />
-            <div className="relative w-full md:w-72">
+        <CardContent className="space-y-4 pt-5">
+          <div className="flex flex-wrap gap-2">
+            {views.map((v) => {
+              const active = view === v.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => setView(v.id)}
+                  className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                    active
+                      ? "border-[#163b6b] bg-[#163b6b] text-white"
+                      : "border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:bg-slate-50"
+                  }`}
+                >
+                  {v.label}
+                  <span
+                    className={`rounded-full px-1.5 text-[10px] tabular-nums ${
+                      active ? "bg-white/20 text-white" : "bg-slate-100 text-slate-500"
+                    }`}
+                  >
+                    {viewCounts[v.id]}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <div className="relative sm:col-span-2">
               <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <Input
+                ref={searchRef}
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search order # or customer..."
+                placeholder="Search order # or customer…  ( / )"
                 className="pl-9"
               />
             </div>
+            <Select
+              aria-label="Filter by customer"
+              value={customerFilter}
+              onChange={(e) => setCustomerFilter(e.target.value)}
+            >
+              <option value="All">All customers</option>
+              {state.customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </Select>
           </div>
 
-          <DataTable
-            data={filtered}
-            columns={columns}
-            keyExtractor={(o) => o.id}
-            onRowClick={(o) => setSelectedOrder(o)}
-          />
+          <div className="flex items-center justify-between text-xs text-slate-500">
+            <span className="tabular-nums">
+              Showing <strong className="text-slate-700">{filtered.length}</strong> of{" "}
+              {state.orders.length} orders · click a row to open it
+            </span>
+            {filtersActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setView("all");
+                  setSearch("");
+                  setCustomerFilter("All");
+                }}
+                className="cursor-pointer font-medium text-[#163b6b] hover:underline"
+              >
+                Clear filters
+              </button>
+            )}
+          </div>
+
+          {filtered.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-200 py-14 text-center">
+              <Inbox className="h-8 w-8 text-slate-300" />
+              <p className="text-sm font-medium text-slate-700">
+                {view === "unpaid" || view === "overdue"
+                  ? "Nothing outstanding — all paid up 🎉"
+                  : view === "confirm"
+                    ? "No orders waiting for confirmation"
+                    : "No orders match these filters"}
+              </p>
+              {canWrite && !filtersActive && (
+                <Button size="sm" onClick={openNew}>
+                  <Plus className="h-4 w-4" />
+                  Create your first order
+                </Button>
+              )}
+            </div>
+          ) : (
+            <DataTable
+              data={filtered}
+              columns={columns}
+              keyExtractor={(o) => o.id}
+              onRowClick={(o) => setSelectedOrder(o)}
+            />
+          )}
         </CardContent>
       </Card>
 
-      {/* Create / Edit Order Modal */}
+      <OrderFormModal
+        open={formOpen}
+        editingOrder={editingOrder}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingOrder(null);
+        }}
+        onSuccess={(message) => pushToast({ ok: true, message })}
+      />
+
+      <OrderDetailDrawer
+        order={selectedOrder}
+        onClose={() => setSelectedOrder(null)}
+        onEdit={(order) => {
+          setSelectedOrder(null);
+          setEditingOrder(order);
+          setFormOpen(true);
+        }}
+        onPreviewBill={(order) => {
+          setSelectedOrder(null);
+          setBillPreviewOrder(order);
+        }}
+        onFeedback={pushToast}
+      />
+
       <Modal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        open={Boolean(billDocData)}
+        onClose={() => setBillPreviewOrder(null)}
         title={
-          editingOrderId
-            ? "Edit Order / Quotation"
-            : "Create Beverage Order / Quotation"
+          billInvoice
+            ? `Invoice ${billInvoice.invoiceNumber}`
+            : liveBillOrder
+              ? `${liveBillOrder.orderType} — ${liveBillOrder.orderNumber}`
+              : "Bill preview"
         }
-        description="Checks live available inventory, server pricing, and customer credit limit automatically."
-        size="xl"
+        size="2xl"
+        printable
       >
-        <form onSubmit={handleSubmitOrder} className="space-y-4">
-          {formError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-              {formError}
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-4">
-            <div>
-              <Label>Document Type</Label>
-              <Select
-                value={orderType}
-                disabled={Boolean(editingOrderId)}
-                onChange={(e) =>
-                  setOrderType(e.target.value as "Sales Order" | "Quotation")
-                }
-              >
-                <option value="Sales Order">Sales Order</option>
-                <option value="Quotation">Quotation</option>
-              </Select>
-            </div>
-            <div className="sm:col-span-2">
-              <Label>Customer *</Label>
-              <Select
-                required
-                value={customerId}
-                onChange={(e) => {
-                  const cid = e.target.value;
-                  setCustomerId(cid);
-                  const cust = state.customers.find((c) => c.id === cid);
-                  setLines((prev) =>
-                    prev.map((l) => ({
-                      ...l,
-                      unitPrice: computeUnitPrice(l.productId, l.unit, cid),
-                      discountPct: cust?.customDiscountPct ?? 0,
-                    }))
-                  );
+        {billDocData && (
+          <div className="space-y-4 text-xs">
+            <SamsonsInvoiceDocument data={billDocData} />
+            <div className="no-print flex flex-wrap justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setBillPreviewOrder(null)}>
+                Close
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={exportingBillPdf}
+                onClick={async () => {
+                  setExportingBillPdf(true);
+                  try {
+                    await downloadSamsonsInvoicePdf(billDocData);
+                  } finally {
+                    setExportingBillPdf(false);
+                  }
                 }}
               >
-                <option value="">Select customer...</option>
-                {selectableCustomers.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name} ({c.category} · {c.paymentTerms})
-                  </option>
-                ))}
-              </Select>
-            </div>
-            <div>
-              <Label>Payment Type</Label>
-              <Select
-                value={paymentType}
-                onChange={(e) =>
-                  setPaymentType(e.target.value as "Cash" | "Credit")
-                }
-              >
-                <option value="Credit">Credit</option>
-                <option value="Cash">Cash</option>
-              </Select>
-            </div>
-          </div>
-
-          {selectedCustomer && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2 text-xs">
-              <span>
-                Credit Limit:{" "}
-                <strong className="tabular-nums">
-                  {formatCurrency(selectedCustomer.creditLimit)}
-                </strong>{" "}
-                · Current Balance:{" "}
-                <strong className="tabular-nums text-amber-700">
-                  {formatCurrency(selectedCustomer.outstandingBalance)}
-                </strong>
-              </span>
-              <span className="font-medium text-emerald-700 tabular-nums">
-                Available Credit:{" "}
-                {formatCurrency(
-                  Math.max(
-                    0,
-                    selectedCustomer.creditLimit -
-                      selectedCustomer.outstandingBalance
-                  )
-                )}
-              </span>
-            </div>
-          )}
-
-          {/* Line Items */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
-              <Label className="mb-0">Beverage Line Items</Label>
-              <Button type="button" size="sm" variant="outline" onClick={addLine}>
-                <Plus className="h-3.5 w-3.5" />
-                Add Line
+                <Download className="h-4 w-4" />
+                {exportingBillPdf ? "Generating PDF..." : "Download PDF"}
               </Button>
-            </div>
-            <div className="space-y-2">
-              {lines.map((line, idx) => {
-                const prod = state.products.find((p) => p.id === line.productId);
-                const stock = prod ? getProductStock(prod.id) : null;
-                return (
-                  <div
-                    key={idx}
-                    className="grid grid-cols-12 gap-2 items-end rounded-lg border border-slate-200 p-2.5"
-                  >
-                    <div className="col-span-12 sm:col-span-4">
-                      <Label>Product *</Label>
-                      <Select
-                        required
-                        value={line.productId}
-                        onChange={(e) =>
-                          updateLine(idx, { productId: e.target.value })
-                        }
-                      >
-                        <option value="">Select beverage SKU...</option>
-                        {activeProducts.map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name} ({p.bottlesPerCase} btl/cs)
-                          </option>
-                        ))}
-                      </Select>
-                      {stock && prod && (
-                        <p className="mt-0.5 text-[10px] text-slate-500">
-                          Avail: {Math.floor(stock.availableBottles / prod.bottlesPerCase)} cs (
-                          {stock.availableBottles} btl)
-                        </p>
-                      )}
-                    </div>
-                    <div className="col-span-4 sm:col-span-2">
-                      <Label>Unit</Label>
-                      <Select
-                        value={line.unit}
-                        onChange={(e) =>
-                          updateLine(idx, {
-                            unit: e.target.value as "Case" | "Bottle",
-                          })
-                        }
-                      >
-                        <option value="Case">Case</option>
-                        <option value="Bottle">Bottle</option>
-                      </Select>
-                    </div>
-                    <div className="col-span-4 sm:col-span-2">
-                      <Label>Qty</Label>
-                      <Input
-                        type="number"
-                        min={1}
-                        value={line.quantity}
-                        onChange={(e) =>
-                          updateLine(idx, {
-                            quantity: Math.max(1, Number(e.target.value) || 1),
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="col-span-4 sm:col-span-2">
-                      <Label>Disc %</Label>
-                      <Input
-                        type="number"
-                        min={0}
-                        max={30}
-                        step="0.5"
-                        value={line.discountPct}
-                        onChange={(e) =>
-                          updateLine(idx, {
-                            discountPct: Number(e.target.value) || 0,
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="col-span-10 sm:col-span-1 text-right text-xs font-semibold tabular-nums pb-2">
-                      {formatCurrency(
-                        line.quantity *
-                        line.unitPrice *
-                        (1 - line.discountPct / 100)
-                      )}
-                    </div>
-                    <div className="col-span-2 sm:col-span-1 flex justify-end pb-1">
-                      {lines.length > 1 && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon"
-                          onClick={() =>
-                            setLines((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                        >
-                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
-                        </Button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Scheduled Delivery Date</Label>
-              <Input
-                type="date"
-                value={deliveryDate}
-                onChange={(e) => setDeliveryDate(e.target.value)}
-              />
-            </div>
-            <div>
-              <Label>Notes / Instructions</Label>
-              <Textarea
-                value={notes}
-                onChange={(e) => setNotes(e.target.value)}
-                placeholder="Delivery window or loading notes..."
-                className="min-h-[38px]"
-              />
-            </div>
-          </div>
-
-          <div className="rounded-lg bg-slate-50 border border-slate-200 px-4 py-3 space-y-1">
-            {taxRatePct > 0 && (
-              <>
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Net Subtotal (after discounts)</span>
-                  <span className="tabular-nums">
-                    {formatCurrency(Math.round(draftNetSubtotal * 100) / 100)}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between text-xs text-slate-500">
-                  <span>Tax ({taxRatePct}%)</span>
-                  <span className="tabular-nums">{formatCurrency(draftTax)}</span>
-                </div>
-              </>
-            )}
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-slate-600">
-                Order Total {taxRatePct > 0 ? "(incl. tax)" : "(after line discounts)"}
-              </span>
-              <span className="text-base font-bold text-slate-900 tabular-nums">
-                {formatCurrency(draftGrandTotal)}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setCreateOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" disabled={submitting}>
-              {submitting
-                ? "Saving..."
-                : editingOrderId
-                  ? "Save Order Changes"
-                  : orderType === "Sales Order"
-                    ? "Confirm Order & Reserve Stock"
-                    : "Save Quotation"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Order Detail Drawer */}
-      <Modal
-        open={Boolean(activeOrderDetail)}
-        onClose={() => setSelectedOrder(null)}
-        title={activeOrderDetail?.orderNumber ?? "Order Detail"}
-        description={`${activeOrderDetail?.orderType ?? ""} · ${activeOrderDetail?.paymentType ?? ""}`}
-        variant="drawer"
-      >
-        {activeOrderDetail && (
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <StatusBadge status={activeOrderDetail.status} />
-              <div className="text-xs text-slate-500">
-                Stock Reserved:{" "}
-                <strong>{activeOrderDetail.stockReserved ? "Yes" : "No"}</strong>{" "}
-                · Deducted:{" "}
-                <strong>{activeOrderDetail.stockDeducted ? "Yes" : "No"}</strong>
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-slate-200 divide-y divide-slate-100">
-              {activeOrderDetail.items.map((item, idx) => {
-                const prod = state.products.find((p) => p.id === item.productId);
-                return (
-                  <div
-                    key={idx}
-                    className="flex items-center justify-between px-4 py-3 text-xs"
-                  >
-                    <div>
-                      <p className="font-semibold text-slate-900">
-                        {prod?.name ?? item.productId}
-                      </p>
-                      <p className="text-slate-500">
-                        {item.quantity} {item.unit}(s) · Delivered:{" "}
-                        {item.deliveredQty}/{item.quantity} · Disc{" "}
-                        {item.discountPct}%
-                      </p>
-                    </div>
-                    <p className="font-semibold text-slate-900 tabular-nums">
-                      {formatCurrency(
-                        item.quantity *
-                          item.unitPrice *
-                          (1 - item.discountPct / 100)
-                      )}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-
-            {(activeOrderDetail.taxAmount ?? 0) > 0 && (
-              <div className="flex items-center justify-between text-xs text-slate-500">
-                <span>Tax</span>
-                <span className="tabular-nums">
-                  {formatCurrency(activeOrderDetail.taxAmount ?? 0)}
-                </span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-between border-t border-slate-200 pt-3 text-sm font-bold">
-              <span>Total</span>
-              <span className="tabular-nums">
-                {formatCurrency(activeOrderDetail.totalAmount)}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap gap-2 pt-2">
-              {canWrite &&
-                ["Quotation", "Pending Approval", "Confirmed"].includes(
-                  activeOrderDetail.status
-                ) &&
-                !activeOrderDetail.invoiceId && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => openEditOrderModal(activeOrderDetail)}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    Edit Order
-                  </Button>
-                )}
-              {canWrite &&
-                [
-                  "Quotation",
-                  "Pending Approval",
-                  "Confirmed",
-                  "Picking & Packing",
-                ].includes(activeOrderDetail.status) && (
-                  <Button
-                    variant="destructive"
-                    size="sm"
-                    disabled={busyOrderId === activeOrderDetail.id}
-                    onClick={() =>
-                      runRowAction(activeOrderDetail.id, () =>
-                        advanceOrderStatus(activeOrderDetail.id, "Cancelled")
-                      )
-                    }
-                  >
-                    Cancel Order
-                  </Button>
-                )}
-              {canInvoice &&
-                !activeOrderDetail.invoiceId &&
-                activeOrderDetail.orderType === "Sales Order" &&
-                activeOrderDetail.status !== "Cancelled" && (
-                  <Button
-                    variant="emerald"
-                    size="sm"
-                    disabled={busyOrderId === activeOrderDetail.id}
-                    onClick={() =>
-                      runRowAction(activeOrderDetail.id, () =>
-                        convertOrderToInvoice(activeOrderDetail.id)
-                      )
-                    }
-                  >
-                    Generate Sales Invoice
-                  </Button>
-                )}
+              <Button type="button" onClick={() => window.print()}>
+                <Printer className="h-4 w-4" />
+                Print
+              </Button>
             </div>
           </div>
         )}
       </Modal>
+
+      {/* Toasts */}
+      <div className="pointer-events-none fixed bottom-4 right-4 z-[60] flex w-[min(92vw,360px)] flex-col gap-2">
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            role="status"
+            className={`pointer-events-auto flex items-start gap-2 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-lg ${
+              t.ok
+                ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                : "border-rose-200 bg-rose-50 text-rose-900"
+            }`}
+          >
+            {t.ok ? (
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+            ) : (
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+            )}
+            <span className="flex-1">{t.message}</span>
+            <button
+              type="button"
+              aria-label="Dismiss"
+              onClick={() => setToasts((all) => all.filter((x) => x.id !== t.id))}
+              className="cursor-pointer opacity-60 hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

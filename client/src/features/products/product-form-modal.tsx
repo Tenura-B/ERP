@@ -20,7 +20,6 @@ import type { ActionResult, SaveProductInput } from "@/store/erp-store";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
 import { Input, Label, Select } from "@/components/ui/form-controls";
-import { BarcodeSvg } from "@/components/ui/barcode-svg";
 import { cn, formatCurrency } from "@/lib/utils";
 
 const BRAND_COLOR_PRESETS = [
@@ -37,14 +36,17 @@ const BRAND_COLOR_PRESETS = [
 interface ProductFormState {
   id?: string;
   sku: string;
-  barcode: string;
   name: string;
   brand: string;
   category: string;
   variant: string;
+  bottlesPerPack: string;
+  bottlesPerCarton: string;
   bottlesPerCase: string;
   purchasePricePerBottle: string;
   sellingPricePerBottle: string;
+  packPrice: string;
+  cartonPrice: string;
   wholesalePricePerCase: string;
   lowStockThresholdCases: string;
   openingCases: string;
@@ -60,14 +62,17 @@ function buildInitialForm(product: Product | null): ProductFormState {
   if (!product) {
     return {
       sku: "",
-      barcode: "",
       name: "",
       brand: "",
       category: "",
       variant: "",
+      bottlesPerPack: "6",
+      bottlesPerCarton: "12",
       bottlesPerCase: "",
       purchasePricePerBottle: "",
       sellingPricePerBottle: "",
+      packPrice: "",
+      cartonPrice: "",
       wholesalePricePerCase: "",
       lowStockThresholdCases: "",
       openingCases: "",
@@ -84,14 +89,23 @@ function buildInitialForm(product: Product | null): ProductFormState {
   return {
     id: product.id,
     sku: product.sku,
-    barcode: product.barcode,
     name: product.name,
     brand: product.brand,
     category: product.category,
     variant: product.variant,
+    bottlesPerPack: String(product.bottlesPerPack ?? 6),
+    bottlesPerCarton: String(product.bottlesPerCarton ?? 12),
     bottlesPerCase: String(product.bottlesPerCase),
     purchasePricePerBottle: String(product.purchasePricePerBottle),
     sellingPricePerBottle: String(product.sellingPricePerBottle),
+    packPrice:
+      product.packPrice !== null && product.packPrice !== undefined
+        ? String(product.packPrice)
+        : "",
+    cartonPrice:
+      product.cartonPrice !== null && product.cartonPrice !== undefined
+        ? String(product.cartonPrice)
+        : "",
     wholesalePricePerCase: String(product.wholesalePricePerCase),
     lowStockThresholdCases: String(product.lowStockThresholdCases),
     openingCases: "",
@@ -136,7 +150,7 @@ export function ProductFormModal({
       description={
         initialProduct
           ? "Update product metadata, pack configuration, and pricing tiers. SKU remains permanent."
-          : "Enter beverage product details. A unique permanent SKU and internal EAN-13 barcode are automatically assigned by the backend."
+          : "Enter beverage product details. A unique permanent SKU is automatically assigned by the backend."
       }
     >
       {open && (
@@ -301,18 +315,35 @@ function ProductFormContent({
       customerPrices[form.specialCustomerId] = Number(form.specialCasePrice);
     }
 
+    const bottlesPerPackNum = Math.max(1, Math.trunc(Number(form.bottlesPerPack) || 6));
+    const bottlesPerCartonNum = Math.max(
+      1,
+      Math.trunc(Number(form.bottlesPerCarton) || 12)
+    );
+    const packPriceVal =
+      form.packPrice.trim() !== "" && Number(form.packPrice) >= 0
+        ? Number(form.packPrice)
+        : null;
+    const cartonPriceVal =
+      form.cartonPrice.trim() !== "" && Number(form.cartonPrice) >= 0
+        ? Number(form.cartonPrice)
+        : null;
+
     setSubmitting(true);
     const res = await onSave({
       id: form.id,
       sku: form.id ? form.sku.trim() : undefined,
-      barcode: form.barcode.trim() || undefined,
       name: form.name.trim(),
       brand: form.brand.trim(),
       category: form.category.trim(),
       variant: form.variant.trim(),
+      bottlesPerPack: bottlesPerPackNum,
+      bottlesPerCarton: bottlesPerCartonNum,
       bottlesPerCase: bottlesPerCaseNum,
       purchasePricePerBottle: costNum,
       sellingPricePerBottle: sellNum,
+      packPrice: packPriceVal,
+      cartonPrice: cartonPriceVal,
       wholesalePricePerCase: casePriceNum,
       lowStockThresholdCases: lowThresholdNum,
       brandColor: form.brandColor || "#163b6b",
@@ -379,7 +410,7 @@ function ProductFormContent({
         <div className="flex items-center gap-2">
           {hasValidCaseQty && (
             <span className="rounded-md border border-slate-200 bg-white px-2.5 py-1 font-mono text-[11px] font-medium text-slate-700">
-              1 case = {bottlesPerCaseNum} btl
+              1 case = {bottlesPerCaseNum} ea
             </span>
           )}
           <span
@@ -604,38 +635,6 @@ function ProductFormContent({
                 : "Generated uniquely by the backend on save from Brand + Pack Size (auto-suffixed if a collision exists)."}
             </p>
           </div>
-
-          <div>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <Label htmlFor="prod-barcode" className="mb-0">
-                Barcode
-              </Label>
-              <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                <Sparkles className="h-2.5 w-2.5" />
-                {form.barcode.trim() ? "Custom / Scanned" : "Auto EAN-13"}
-              </span>
-            </div>
-            <Input
-              id="prod-barcode"
-              value={form.barcode}
-              onChange={(e) => setForm({ ...form, barcode: e.target.value })}
-              placeholder={
-                form.id
-                  ? "Keep or scan manufacturer barcode"
-                  : "Leave blank to auto-generate EAN-13 (or scan bottle)"
-              }
-              className="font-mono"
-            />
-            {form.barcode.trim() ? (
-              <div className="mt-2 rounded-lg border border-slate-200 bg-white px-2 py-1">
-                <BarcodeSvg value={form.barcode} height={28} className="h-10 w-44" />
-              </div>
-            ) : (
-              <p className="mt-1 text-[11px] text-slate-500">
-                Internal 13-digit EAN-13 barcode (200...) will be auto-generated if left blank.
-              </p>
-            )}
-          </div>
         </div>
       </section>
 
@@ -650,7 +649,7 @@ function ProductFormContent({
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
           <div>
-            <Label htmlFor="prod-bottles-per-case">Bottles per Case *</Label>
+            <Label htmlFor="prod-bottles-per-case">Units per Case *</Label>
             <Input
               id="prod-bottles-per-case"
               type="number"
@@ -665,6 +664,38 @@ function ProductFormContent({
             />
           </div>
 
+          <div>
+            <Label htmlFor="prod-bottles-per-carton">Units per Carton</Label>
+            <Input
+              id="prod-bottles-per-carton"
+              type="number"
+              min={1}
+              step={1}
+              value={form.bottlesPerCarton}
+              onChange={(e) =>
+                setForm({ ...form, bottlesPerCarton: e.target.value })
+              }
+              placeholder="e.g. 12"
+            />
+          </div>
+
+          <div>
+            <Label htmlFor="prod-bottles-per-pack">Units per Pack</Label>
+            <Input
+              id="prod-bottles-per-pack"
+              type="number"
+              min={1}
+              step={1}
+              value={form.bottlesPerPack}
+              onChange={(e) =>
+                setForm({ ...form, bottlesPerPack: e.target.value })
+              }
+              placeholder="e.g. 6"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <Label htmlFor="prod-low-stock">Low Stock Alert (Cases) *</Label>
             <Input
@@ -834,6 +865,37 @@ function ProductFormContent({
           </div>
         </div>
 
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <Label htmlFor="prod-pack-price">Pack Price (LKR, optional)</Label>
+            <Input
+              id="prod-pack-price"
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.packPrice}
+              onChange={(e) =>
+                setForm({ ...form, packPrice: e.target.value })
+              }
+              placeholder="Auto-calculated from unit price if blank"
+            />
+          </div>
+          <div>
+            <Label htmlFor="prod-carton-price">Carton Price (LKR, optional)</Label>
+            <Input
+              id="prod-carton-price"
+              type="number"
+              min={0}
+              step="0.01"
+              value={form.cartonPrice}
+              onChange={(e) =>
+                setForm({ ...form, cartonPrice: e.target.value })
+              }
+              placeholder="Auto-calculated from case price if blank"
+            />
+          </div>
+        </div>
+
         {(caseCost !== null ||
           bottleMarginPct !== null ||
           wholesaleMarginPct !== null) && (
@@ -854,7 +916,7 @@ function ProductFormContent({
                   )}
                 >
                   {bottleMarginPct.toFixed(1)}% (
-                  {formatCurrency(sellNum - costNum)}/btl)
+                  {formatCurrency(sellNum - costNum)}/ea)
                 </span>
               ) : (
                 <span className="text-slate-400">—</span>
@@ -873,7 +935,7 @@ function ProductFormContent({
                 >
                   {wholesaleMarginPct.toFixed(1)}% (
                   {effectivePerBottleWholesale !== null
-                    ? `${formatCurrency(effectivePerBottleWholesale)}/btl`
+                    ? `${formatCurrency(effectivePerBottleWholesale)}/ea`
                     : ""}
                   )
                 </span>

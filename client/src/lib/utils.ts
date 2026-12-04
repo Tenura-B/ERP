@@ -68,12 +68,12 @@ export function formatUnitsFromBottles(
       ? Math.trunc(bottlesPerCase)
       : 1;
 
-  if (safePerCase <= 1) return `${prefix}${formatNumber(absBottles)} btl`;
+  if (safePerCase <= 1) return `${prefix}${formatNumber(absBottles)} ea`;
   const cases = Math.floor(absBottles / safePerCase);
   const remainder = absBottles % safePerCase;
-  if (cases === 0) return `${prefix}${remainder} btl`;
+  if (cases === 0) return `${prefix}${remainder} ea`;
   if (remainder === 0) return `${prefix}${formatNumber(cases)} cs`;
-  return `${prefix}${formatNumber(cases)} cs + ${remainder} btl`;
+  return `${prefix}${formatNumber(cases)} cs + ${remainder} ea`;
 }
 
 export function daysUntil(isoDate: string, referenceIso = ""): number {

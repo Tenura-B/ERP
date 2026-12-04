@@ -23,9 +23,13 @@ export interface SaveProductDto {
   brand: string;
   category: string;
   variant: string;
+  bottlesPerPack?: number;
+  bottlesPerCarton?: number;
   bottlesPerCase: number;
   purchasePricePerBottle: number;
   sellingPricePerBottle: number;
+  packPrice?: number | null;
+  cartonPrice?: number | null;
   wholesalePricePerCase: number;
   lowStockThresholdCases: number;
   brandColor: string;
@@ -146,9 +150,13 @@ export class ProductsService {
     brand: string;
     category: string;
     variant: string;
+    bottlesPerPack: number;
+    bottlesPerCarton: number;
     bottlesPerCase: number;
     purchasePricePerBottle: unknown;
     sellingPricePerBottle: unknown;
+    packPrice?: unknown;
+    cartonPrice?: unknown;
     wholesalePricePerCase: unknown;
     lowStockThresholdCases: number;
     brandColor: string;
@@ -158,6 +166,14 @@ export class ProductsService {
       ...p,
       purchasePricePerBottle: toNumber(p.purchasePricePerBottle),
       sellingPricePerBottle: toNumber(p.sellingPricePerBottle),
+      packPrice:
+        p.packPrice !== null && p.packPrice !== undefined
+          ? toNumber(p.packPrice)
+          : null,
+      cartonPrice:
+        p.cartonPrice !== null && p.cartonPrice !== undefined
+          ? toNumber(p.cartonPrice)
+          : null,
       wholesalePricePerCase: toNumber(p.wholesalePricePerCase),
     };
   }
@@ -188,9 +204,19 @@ export class ProductsService {
           brand: dto.brand,
           category: dto.category,
           variant: dto.variant,
+          bottlesPerPack: dto.bottlesPerPack ?? 6,
+          bottlesPerCarton: dto.bottlesPerCarton ?? 12,
           bottlesPerCase: dto.bottlesPerCase,
           purchasePricePerBottle: roundMoney(dto.purchasePricePerBottle),
           sellingPricePerBottle: roundMoney(dto.sellingPricePerBottle),
+          packPrice:
+            dto.packPrice !== undefined && dto.packPrice !== null
+              ? roundMoney(dto.packPrice)
+              : null,
+          cartonPrice:
+            dto.cartonPrice !== undefined && dto.cartonPrice !== null
+              ? roundMoney(dto.cartonPrice)
+              : null,
           wholesalePricePerCase: roundMoney(dto.wholesalePricePerCase),
           lowStockThresholdCases: dto.lowStockThresholdCases,
           brandColor: dto.brandColor,

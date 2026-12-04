@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { PrismaClient } from '../generated/prisma/client.js';
 import type { PrismaService } from '../database/prisma.service.js';
 
@@ -16,8 +16,73 @@ export function toNumber(value: unknown): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+/**
+ * Exact integer minor-unit (cents) arithmetic to avoid floating-point drift in financial totals.
+ */
+export function toCents(value: unknown): number {
+  return Math.round((toNumber(value) + Number.EPSILON) * 100);
+}
+
+export function fromCents(cents: number): number {
+  return Math.round(cents) / 100;
+}
+
+export function percentOfCents(cents: number, pct: number): number {
+  return Math.round((cents * pct) / 100);
+}
+
 export function roundMoney(value: number): number {
-  return Math.round((value + Number.EPSILON) * 100) / 100;
+  return fromCents(toCents(value));
+}
+
+export type PackagingUnit = 'Case' | 'Carton' | 'Pack' | 'Bottle';
+
+export interface ProductPackagingConfig {
+  bottlesPerCase: number;
+  bottlesPerCarton?: number;
+  bottlesPerPack?: number;
+  sellingPricePerBottle?: unknown;
+  wholesalePricePerCase?: unknown;
+  packPrice?: unknown;
+  cartonPrice?: unknown;
+}
+
+export function getBottlesPerUnit(
+  packaging: number | ProductPackagingConfig,
+  unit: string,
+): number {
+  if (typeof packaging === 'number') {
+    return unit === 'Case' ? Math.max(1, packaging) : 1;
+  }
+  if (unit === 'Case') return Math.max(1, packaging.bottlesPerCase);
+  if (unit === 'Carton') return Math.max(1, packaging.bottlesPerCarton ?? 12);
+  if (unit === 'Pack') return Math.max(1, packaging.bottlesPerPack ?? 6);
+  return 1;
+}
+
+export function resolveProductUnitPriceCents(
+  product: ProductPackagingConfig,
+  unit: string,
+  contractCasePrice?: number,
+): number {
+  const caseCents = toCents(contractCasePrice ?? product.wholesalePricePerCase);
+  const bottleCents = toCents(product.sellingPricePerBottle);
+  if (unit === 'Case') return caseCents;
+  if (unit === 'Carton') {
+    if (product.cartonPrice !== null && product.cartonPrice !== undefined) {
+      return toCents(product.cartonPrice);
+    }
+    const perCase = Math.max(1, product.bottlesPerCase);
+    const perCarton = Math.max(1, product.bottlesPerCarton ?? 12);
+    return Math.round((caseCents * perCarton) / perCase);
+  }
+  if (unit === 'Pack') {
+    if (product.packPrice !== null && product.packPrice !== undefined) {
+      return toCents(product.packPrice);
+    }
+    return bottleCents * Math.max(1, product.bottlesPerPack ?? 6);
+  }
+  return bottleCents;
 }
 
 function toLocalIsoParts(date = new Date()): string {
@@ -40,11 +105,11 @@ export function addDaysIso(baseIso: string, days: number): string {
 }
 
 export function toBottles(
-  bottlesPerCase: number,
+  packaging: number | ProductPackagingConfig,
   unit: string,
   qty: number,
 ): number {
-  return unit === 'Case' ? qty * Math.max(1, bottlesPerCase) : qty;
+  return qty * getBottlesPerUnit(packaging, unit);
 }
 
 export interface ActorInfo {
@@ -145,7 +210,12 @@ export async function allocateFefoBatches(
   productId: string,
   bottles: number,
   mode: 'reserve' | 'release' | 'deduct_with_release' | 'deduct_direct',
-  options?: { strict?: boolean; useFefo?: boolean; excludeQuarantine?: boolean },
+  options?: {
+    strict?: boolean;
+    useFefo?: boolean;
+    excludeQuarantine?: boolean;
+    warehouseZone?: string | null;
+  },
 ): Promise<BatchAllocation[]> {
   if (bottles <= 0) return [];
 
@@ -160,10 +230,17 @@ export async function allocateFefoBatches(
   const useFefo = options?.useFefo ?? true;
   const excludeQuarantine = options?.excludeQuarantine ?? mode !== 'release';
   const strict = options?.strict ?? true;
+  const targetZone =
+    options?.warehouseZone && options.warehouseZone !== 'All'
+      ? options.warehouseZone
+      : null;
 
   const eligible = lockedBatches
     .filter((b) => {
       if (excludeQuarantine && b.warehouseZone === 'Quarantine Zone') {
+        return false;
+      }
+      if (targetZone && mode !== 'release' && b.warehouseZone !== targetZone) {
         return false;
       }
       return mode === 'release' ? b.reservedBottles > 0 : b.onHandBottles > 0;
@@ -239,4 +316,546 @@ export async function allocateFefoBatches(
   }
 
   return allocations;
+}
+
+export const CUSTOMER_PAYMENT_METHODS = [
+  'Cash',
+  'Bank Transfer',
+  'Cheque',
+  'Card',
+  'Online Payment',
+  'Customer Credit',
+] as const;
+
+export type CustomerPaymentMethod = (typeof CUSTOMER_PAYMENT_METHODS)[number];
+
+export interface ApplyCustomerPaymentParams {
+  customerId: string;
+  method: CustomerPaymentMethod;
+  type?: 'Payment' | 'Refund';
+  amount: number;
+  allocations?: { invoiceId: string; amount: number }[];
+  autoAllocate?: boolean;
+  reference?: string;
+  idempotencyKey?: string;
+  activityModule?: string;
+}
+
+/**
+ * Shared atomic helper to record a customer payment/refund, allocate to invoices
+ * (explicitly or oldest-first FIFO), and update customer AR & credit balances.
+ */
+export async function applyCustomerPaymentInTx(
+  tx: PrismaTx,
+  params: ApplyCustomerPaymentParams,
+  actor: ActorInfo,
+) {
+  const paymentCents = toCents(params.amount);
+  if (paymentCents <= 0) {
+    throw new BadRequestException('Payment amount must be greater than zero');
+  }
+  const paymentAmount = fromCents(paymentCents);
+  const paymentType = params.type ?? 'Payment';
+  const isRefund = paymentType === 'Refund';
+
+  if (params.idempotencyKey) {
+    const existingIdem = await tx.customerPayment.findUnique({
+      where: { idempotencyKey: params.idempotencyKey },
+      include: { allocations: true },
+    });
+    if (existingIdem) {
+      return {
+        ok: true,
+        message: `${existingIdem.receiptNumber} already recorded.`,
+        payment: {
+          ...existingIdem,
+          amount: toNumber(existingIdem.amount),
+          allocations: existingIdem.allocations.map((a) => ({
+            ...a,
+            amount: toNumber(a.amount),
+          })),
+        },
+      };
+    }
+  }
+
+  const customer = await tx.customer.findUnique({
+    where: { id: params.customerId },
+  });
+  if (!customer) throw new NotFoundException('Customer not found');
+
+  if (isRefund) {
+    const creditAvailCents = toCents(customer.creditBalance);
+    if (paymentCents > creditAvailCents) {
+      throw new BadRequestException(
+        `Refund (LKR ${paymentAmount.toLocaleString()}) exceeds customer's available credit balance (LKR ${fromCents(creditAvailCents).toLocaleString()}).`,
+      );
+    }
+  } else if (params.method === 'Customer Credit') {
+    const creditAvailCents = toCents(customer.creditBalance);
+    if (paymentCents > creditAvailCents) {
+      throw new BadRequestException(
+        `Customer Credit payment (LKR ${paymentAmount.toLocaleString()}) exceeds available credit balance (LKR ${fromCents(creditAvailCents).toLocaleString()}).`,
+      );
+    }
+  }
+
+  let validAllocs: { invoiceId: string; amountCents: number; amount: number }[] =
+    [];
+
+  if (!isRefund) {
+    // Merge any duplicate invoice entries cleanly
+    const mergedByInv = new Map<string, number>();
+    for (const a of params.allocations ?? []) {
+      const c = toCents(a.amount);
+      if (c > 0) {
+        mergedByInv.set(a.invoiceId, (mergedByInv.get(a.invoiceId) ?? 0) + c);
+      }
+    }
+
+    if (mergedByInv.size > 0) {
+      validAllocs = Array.from(mergedByInv.entries()).map(
+        ([invoiceId, amountCents]) => ({
+          invoiceId,
+          amountCents,
+          amount: fromCents(amountCents),
+        }),
+      );
+    } else if (params.autoAllocate) {
+      const openInvoices = await tx.salesInvoice.findMany({
+        where: {
+          customerId: params.customerId,
+          status: { notIn: ['Voided', 'Paid'] },
+        },
+        orderBy: [{ issueDate: 'asc' }, { invoiceNumber: 'asc' }],
+      });
+      let remainingCents = paymentCents;
+      for (const inv of openInvoices) {
+        if (remainingCents <= 0) break;
+        const dueCents = Math.max(
+          0,
+          toCents(inv.totalAmount) - toCents(inv.paidAmount),
+        );
+        if (dueCents <= 0) continue;
+        const takeCents = Math.min(dueCents, remainingCents);
+        validAllocs.push({
+          invoiceId: inv.id,
+          amountCents: takeCents,
+          amount: fromCents(takeCents),
+        });
+        remainingCents -= takeCents;
+      }
+    }
+
+    const totalAllocatedCents = validAllocs.reduce(
+      (sum, a) => sum + a.amountCents,
+      0,
+    );
+    if (totalAllocatedCents > paymentCents) {
+      throw new BadRequestException(
+        `Total allocated amount (LKR ${fromCents(totalAllocatedCents).toLocaleString()}) cannot exceed payment received (LKR ${paymentAmount.toLocaleString()}).`,
+      );
+    }
+
+    for (const alloc of validAllocs) {
+      const inv = await tx.salesInvoice.findUnique({
+        where: { id: alloc.invoiceId },
+      });
+      if (!inv || inv.customerId !== params.customerId) {
+        throw new BadRequestException(
+          'Allocated invoice does not exist for this customer.',
+        );
+      }
+      if (inv.status === 'Voided' || inv.status === 'Paid') {
+        throw new BadRequestException(
+          `Cannot allocate payment to ${inv.invoiceNumber} (${inv.status}).`,
+        );
+      }
+      const invDueCents = Math.max(
+        0,
+        toCents(inv.totalAmount) - toCents(inv.paidAmount),
+      );
+      if (alloc.amountCents > invDueCents) {
+        throw new BadRequestException(
+          `Allocation (LKR ${alloc.amount.toLocaleString()}) exceeds balance due (LKR ${fromCents(invDueCents).toLocaleString()}) on ${inv.invoiceNumber}.`,
+        );
+      }
+    }
+
+    for (const alloc of validAllocs) {
+      const inv = await tx.salesInvoice.findUnique({
+        where: { id: alloc.invoiceId },
+      });
+      if (!inv) continue;
+      const invTotalCents = toCents(inv.totalAmount);
+      const nextPaidCents = Math.min(
+        invTotalCents,
+        toCents(inv.paidAmount) + alloc.amountCents,
+      );
+      const nextStatus =
+        nextPaidCents >= invTotalCents ? 'Paid' : 'Partially Paid';
+      await tx.salesInvoice.update({
+        where: { id: inv.id },
+        data: { paidAmount: fromCents(nextPaidCents), status: nextStatus },
+      });
+    }
+  }
+
+  const year = new Date().getFullYear();
+  const receiptNumber = await nextDocNumber(
+    tx,
+    isRefund ? `REF-${year}` : `PAY-${year}`,
+    isRefund ? `REF-${year}` : `PAY-${year}`,
+    3,
+  );
+
+  const payment = await tx.customerPayment.create({
+    data: {
+      receiptNumber,
+      customerId: params.customerId,
+      date: todayIso(),
+      method: params.method,
+      type: paymentType,
+      amount: paymentAmount,
+      status: 'Posted',
+      collectedBy: actor.name,
+      reference: params.reference || null,
+      idempotencyKey: params.idempotencyKey || null,
+      allocations: {
+        create: validAllocs.map((a) => ({
+          invoiceId: a.invoiceId,
+          amount: a.amount,
+        })),
+      },
+    },
+    include: { allocations: true },
+  });
+
+  if (isRefund) {
+    await tx.customer.update({
+      where: { id: customer.id },
+      data: {
+        creditBalance: fromCents(
+          Math.max(0, toCents(customer.creditBalance) - paymentCents),
+        ),
+      },
+    });
+  } else {
+    const currentArCents = toCents(customer.outstandingBalance);
+    const nextArCents = Math.max(0, currentArCents - paymentCents);
+    const excessCreditCents = Math.max(0, paymentCents - currentArCents);
+    const currentCreditCents = toCents(customer.creditBalance);
+    const creditUsedCents =
+      params.method === 'Customer Credit' ? paymentCents : 0;
+    const nextCreditCents = Math.max(
+      0,
+      currentCreditCents - creditUsedCents + excessCreditCents,
+    );
+
+    await tx.customer.update({
+      where: { id: customer.id },
+      data: {
+        outstandingBalance: fromCents(nextArCents),
+        creditBalance: fromCents(nextCreditCents),
+      },
+    });
+  }
+
+  await recordActivity(
+    tx,
+    actor,
+    params.activityModule ?? 'Payments',
+    isRefund ? 'Issued Refund' : 'Recorded Collection',
+    `${receiptNumber} — LKR ${paymentAmount.toLocaleString()} ${isRefund ? 'refunded to' : 'from'} ${customer.name} (${params.method})`,
+  );
+
+  return {
+    ok: true,
+    message: isRefund
+      ? 'Customer refund processed cleanly.'
+      : 'Payment recorded and allocated.',
+    payment: {
+      ...payment,
+      amount: toNumber(payment.amount),
+      allocations: payment.allocations.map((a) => ({
+        ...a,
+        amount: toNumber(a.amount),
+      })),
+    },
+  };
+}
+
+/**
+ * Shared atomic helper to generate a SalesInvoice for a SalesOrder inside a
+ * transaction, automatically applying any linked advance payment and updating AR.
+ */
+export async function createInvoiceForOrderInTx(
+  tx: PrismaTx,
+  orderId: string,
+  actor: ActorInfo,
+  options?: { idempotencyKey?: string; forceFullDeliveredQty?: boolean },
+) {
+  if (options?.idempotencyKey) {
+    const existingByKey = await tx.salesInvoice.findUnique({
+      where: { idempotencyKey: options.idempotencyKey },
+      include: { items: true },
+    });
+    if (existingByKey) {
+      return {
+        invoice: existingByKey,
+        alreadyExisted: true,
+      };
+    }
+  }
+
+  const order = await tx.salesOrder.findUnique({
+    where: { id: orderId },
+    include: {
+      items: { include: { product: true } },
+      customer: true,
+    },
+  });
+  if (!order) throw new NotFoundException('Order not found');
+  if (order.invoiceId) {
+    throw new BadRequestException('Invoice already generated for this order.');
+  }
+  if (order.orderType === 'Quotation' || order.status === 'Quotation') {
+    throw new BadRequestException(
+      'Confirm this Quotation into a Sales Order before invoicing.',
+    );
+  }
+  if (
+    [
+      'Draft',
+      'Pending Approval',
+      'Pending Confirmation',
+      'Cancelled',
+      'Rejected',
+    ].includes(order.status)
+  ) {
+    throw new BadRequestException(
+      `Cannot generate invoice for an order with status "${order.status}".`,
+    );
+  }
+
+  const settings = await tx.systemSetting.findUnique({
+    where: { id: 'default' },
+  });
+  const defaultDays = settings?.defaultCreditTermDays ?? 15;
+
+  const termDays =
+    order.customer.paymentTerms === 'Net 30'
+      ? 30
+      : order.customer.paymentTerms === 'Net 15'
+        ? 15
+        : order.customer.paymentTerms === 'Net 7'
+          ? 7
+          : order.customer.paymentTerms === 'Cash'
+            ? 0
+            : defaultDays;
+
+  const year = new Date().getFullYear();
+  const invoiceNumber = await nextDocNumber(
+    tx,
+    `INV-${year}`,
+    `INV-${year}`,
+    4,
+  );
+
+  const totalCents = toCents(order.totalAmount);
+  const discCents = toCents(order.discountAmount);
+  const taxCents = toCents(order.taxAmount);
+  const deliveryCents = toCents(order.deliveryCharge);
+  const subtotalCents = Math.max(
+    0,
+    totalCents + discCents - taxCents - deliveryCents,
+  );
+
+  // Apply advance payment recorded against this order if available in customer's creditBalance
+  const advanceCents = toCents(order.advancePaymentAmount);
+  const custCreditCents = toCents(order.customer.creditBalance);
+  let appliedAdvanceCents = 0;
+  let advancePaymentRecordId: string | null = null;
+
+  if (advanceCents > 0 && custCreditCents > 0) {
+    const advPay = await tx.customerPayment.findFirst({
+      where: {
+        customerId: order.customerId,
+        status: 'Posted',
+        reference: `Advance for ${order.orderNumber}`,
+      },
+    });
+    if (advPay) {
+      appliedAdvanceCents = Math.min(
+        totalCents,
+        advanceCents,
+        custCreditCents,
+        toCents(advPay.amount),
+      );
+      advancePaymentRecordId = advPay.id;
+    }
+  }
+
+  const paidAmount = fromCents(appliedAdvanceCents);
+  const totalAmount = fromCents(totalCents);
+  const invStatus =
+    appliedAdvanceCents >= totalCents
+      ? 'Paid'
+      : appliedAdvanceCents > 0
+        ? 'Partially Paid'
+        : 'Unpaid';
+
+  const invoice = await tx.salesInvoice.create({
+    data: {
+      invoiceNumber,
+      orderId: order.id,
+      customerId: order.customerId,
+      issueDate: todayIso(),
+      dueDate: addDaysIso(todayIso(), termDays),
+      subtotal: fromCents(subtotalCents),
+      discountAmount: fromCents(discCents),
+      taxAmount: fromCents(taxCents),
+      deliveryCharge: fromCents(deliveryCents),
+      creditNoteAmount: 0,
+      totalAmount,
+      paidAmount,
+      status: invStatus,
+      customerNameSnapshot: order.customer.name,
+      customerBillingAddressSnapshot:
+        order.billingAddressSnapshot || order.customer.billingAddress,
+      customerPhoneSnapshot: order.customer.phone,
+      warehouseName: order.warehouseName,
+      salesRepName: order.salesRepName,
+      notes: order.notes,
+      idempotencyKey: options?.idempotencyKey || null,
+      items: {
+        create: order.items.map((it) => ({
+          productId: it.productId,
+          productNameSnapshot: it.product.name,
+          productSkuSnapshot: it.product.sku,
+          unit: it.unit,
+          bottlesPerUnit: it.bottlesPerUnit,
+          quantity: it.quantity,
+          deliveredQty: options?.forceFullDeliveredQty
+            ? it.quantity
+            : it.deliveredQty,
+          unitPrice: it.unitPrice,
+          discountPct: it.discountPct,
+        })),
+      },
+    },
+    include: { items: true },
+  });
+
+  if (advancePaymentRecordId && appliedAdvanceCents > 0) {
+    await tx.paymentAllocation.create({
+      data: {
+        paymentId: advancePaymentRecordId,
+        invoiceId: invoice.id,
+        amount: paidAmount,
+      },
+    });
+  }
+
+  await tx.salesOrder.update({
+    where: { id: order.id },
+    data: { invoiceId: invoice.id },
+  });
+
+  const arIncrement = fromCents(Math.max(0, totalCents - appliedAdvanceCents));
+  await tx.customer.update({
+    where: { id: order.customerId },
+    data: {
+      ...(arIncrement > 0
+        ? { outstandingBalance: { increment: arIncrement } }
+        : {}),
+      ...(appliedAdvanceCents > 0
+        ? { creditBalance: { decrement: paidAmount } }
+        : {}),
+    },
+  });
+
+  await recordActivity(
+    tx,
+    actor,
+    'Invoices',
+    'Generated Invoice',
+    `${invoiceNumber} created from ${order.orderNumber} (LKR ${totalAmount.toLocaleString()})`,
+  );
+
+  return {
+    invoice,
+    alreadyExisted: false,
+  };
+}
+
+// ─── Van sales (route trips) ────────────────────────────────────────────────
+
+/** Statuses during which a lorry is out selling. */
+export const VAN_SELLING_STATUSES = ['Loaded', 'On Route'] as const;
+
+/** Good bottles still sellable on a van row. */
+export function vanAvailableBottles(row: {
+  loadedBottles: number;
+  soldBottles: number;
+  returnGoodBottles: number;
+}): number {
+  return row.loadedBottles + row.returnGoodBottles - row.soldBottles;
+}
+
+/**
+ * Deduct sold bottles from a trip's van stock (FEFO by batch expiry), locking rows.
+ * Throws if the lorry does not carry enough. Never touches warehouse batches —
+ * those were already deducted when the lorry was loaded.
+ */
+export async function deductVanStockInTx(
+  tx: PrismaTx,
+  tripId: string,
+  productId: string,
+  bottles: number,
+): Promise<BatchAllocation[]> {
+  if (bottles <= 0) return [];
+  const rows = await tx.$queryRaw<
+    {
+      id: string;
+      batchId: string;
+      loadedBottles: number;
+      soldBottles: number;
+      returnGoodBottles: number;
+    }[]
+  >`
+    SELECT v.id, v.batchId, v.loadedBottles, v.soldBottles, v.returnGoodBottles
+    FROM \`VanStockItem\` v
+    JOIN \`InventoryBatch\` b ON b.id = v.batchId
+    WHERE v.tripId = ${tripId} AND v.productId = ${productId}
+    ORDER BY b.expiryDate ASC, b.receivedDate ASC
+    FOR UPDATE
+  `;
+  const available = rows.reduce(
+    (s, r) => s + Math.max(0, vanAvailableBottles(r)),
+    0,
+  );
+  if (available < bottles) {
+    const prod = await tx.product.findUnique({
+      where: { id: productId },
+      select: { name: true },
+    });
+    throw new BadRequestException(
+      `Not enough ${prod?.name ?? 'stock'} on the lorry (available ${available} ea, requested ${bottles} ea).`,
+    );
+  }
+  let remaining = bottles;
+  const out: BatchAllocation[] = [];
+  for (const r of rows) {
+    if (remaining <= 0) break;
+    const take = Math.min(remaining, Math.max(0, vanAvailableBottles(r)));
+    if (take <= 0) continue;
+    await tx.vanStockItem.update({
+      where: { id: r.id },
+      data: { soldBottles: { increment: take } },
+    });
+    out.push({ batchId: r.batchId, bottles: take });
+    remaining -= take;
+  }
+  return out;
 }

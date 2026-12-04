@@ -25,6 +25,8 @@ const expenseSchema = z.object({
   category: z.enum([
     'Fuel',
     'Vehicle Maintenance',
+    'Driver & Rep Allowance',
+    'Tolls & Parking',
     'Employee Salaries',
     'Warehouse',
     'Rent & Utilities',

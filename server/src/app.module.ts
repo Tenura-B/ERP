@@ -23,6 +23,7 @@ import { ReturnsModule } from './modules/returns/returns.module.js';
 import { ExpensesModule } from './modules/expenses/expenses.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
 import { PosModule } from './modules/pos/pos.module.js';
+import { RouteTripsModule } from './modules/route-trips/route-trips.module.js';
 
 @Module({
   imports: [
@@ -48,6 +49,7 @@ import { PosModule } from './modules/pos/pos.module.js';
     ExpensesModule,
     AdminModule,
     PosModule,
+    RouteTripsModule,
   ],
   controllers: [AppController],
   providers: [

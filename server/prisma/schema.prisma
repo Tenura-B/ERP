@@ -101,9 +101,13 @@ model Product {
   brand                  String
   category               String
   variant                String
+  bottlesPerPack         Int                     @default(6)
+  bottlesPerCarton       Int                     @default(12)
   bottlesPerCase         Int
   purchasePricePerBottle Decimal                 @db.Decimal(14, 2)
   sellingPricePerBottle  Decimal                 @db.Decimal(14, 2)
+  packPrice              Decimal?                @db.Decimal(14, 2)
+  cartonPrice            Decimal?                @db.Decimal(14, 2)
   wholesalePricePerCase  Decimal                 @db.Decimal(14, 2)
   lowStockThresholdCases Int                     @default(20)
   brandColor             String                  @default("#163b6b")
@@ -119,6 +123,7 @@ model Product {
   invoiceItems           SalesInvoiceItem[]
   deliveryStopItems      DeliveryStopItem[]
   returns                ReturnRecord[]
+  vanStock               VanStockItem[]
 
   @@index([brand, category, active])
 }
@@ -149,6 +154,7 @@ model InventoryBatch {
   product           Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
   movements         StockMovement[]
   returns           ReturnRecord[]
+  vanStock          VanStockItem[]
 
   @@index([productId, expiryDate])
 }
@@ -286,30 +292,60 @@ model Customer {
 }
 
 model SalesOrder {
-  id             String           @id @default(cuid())
-  orderNumber    String           @unique
-  orderType      String
-  channel        String           @default("ERP")
-  customerId     String
-  orderDate      String
-  deliveryDate   String
-  paymentType    String
-  status         String
-  discountAmount Decimal          @default(0) @db.Decimal(14, 2)
-  taxAmount      Decimal          @default(0) @db.Decimal(14, 2)
-  totalAmount    Decimal          @db.Decimal(14, 2)
-  invoiceId      String?
-  stockReserved  Boolean          @default(false)
-  stockDeducted  Boolean          @default(false)
-  notes          String?          @db.Text
-  createdAt      DateTime         @default(now())
-  customer       Customer         @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  items          SalesOrderItem[]
-  invoice        SalesInvoice?
-  deliveryStops  DeliveryStop[]
+  id                      String               @id @default(cuid())
+  orderNumber             String               @unique
+  orderType               String
+  channel                 String               @default("ERP")
+  customerId              String
+  orderDate               String
+  deliveryDate            String
+  paymentType             String
+  status                  String
+  warehouseName           String               @default("Central Distribution Warehouse")
+  warehouseZone           String?
+  salesRepId              String?
+  salesRepName            String?
+  orderDiscountType       String?
+  orderDiscountValue      Decimal              @default(0) @db.Decimal(14, 2)
+  deliveryCharge          Decimal              @default(0) @db.Decimal(14, 2)
+  advancePaymentAmount    Decimal              @default(0) @db.Decimal(14, 2)
+  discountAmount          Decimal              @default(0) @db.Decimal(14, 2)
+  taxAmount               Decimal              @default(0) @db.Decimal(14, 2)
+  totalAmount             Decimal              @db.Decimal(14, 2)
+  invoiceId               String?
+  stockReserved           Boolean              @default(false)
+  stockDeducted           Boolean              @default(false)
+  notes                   String?              @db.Text
+  internalNotes           String?              @db.Text
+  billingAddressSnapshot  String?
+  deliveryAddressSnapshot String?
+  idempotencyKey          String?              @unique
+  tripId                  String?
+  createdAt               DateTime             @default(now())
+  customer                Customer             @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items                   SalesOrderItem[]
+  invoice                 SalesInvoice?
+  deliveryStops           DeliveryStop[]
+  statusHistory           OrderStatusHistory[]
+  trip                    RouteTrip?           @relation(fields: [tripId], references: [id], onDelete: SetNull)
 
   @@index([customerId, status])
+  @@index([tripId])
   @@index([orderDate])
+  @@index([status, orderDate])
+}
+
+model OrderStatusHistory {
+  id         String     @id @default(cuid())
+  orderId    String
+  fromStatus String?
+  toStatus   String
+  changedBy  String
+  reason     String?    @db.Text
+  createdAt  DateTime   @default(now())
+  order      SalesOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId, createdAt])
 }
 
 model SalesOrderItem {
@@ -317,51 +353,65 @@ model SalesOrderItem {
   salesOrderId      String
   productId         String
   unit              String
+  bottlesPerUnit    Int                @default(1)
   quantity          Int
   deliveredQty      Int                @default(0)
   unitPrice         Decimal            @db.Decimal(14, 2)
   discountPct       Decimal            @default(0) @db.Decimal(5, 2)
+  lineTaxAmount     Decimal            @default(0) @db.Decimal(14, 2)
+  lineTotal         Decimal            @default(0) @db.Decimal(14, 2)
   salesOrder        SalesOrder         @relation(fields: [salesOrderId], references: [id], onDelete: Cascade)
   product           Product            @relation(fields: [productId], references: [id], onDelete: Restrict)
   deliveryStopItems DeliveryStopItem[]
 }
 
 model SalesInvoice {
-  id               String              @id @default(cuid())
-  invoiceNumber    String              @unique
-  orderId          String              @unique
-  customerId       String
-  issueDate        String
-  dueDate          String
-  subtotal         Decimal             @db.Decimal(14, 2)
-  discountAmount   Decimal             @default(0) @db.Decimal(14, 2)
-  taxAmount        Decimal             @default(0) @db.Decimal(14, 2)
-  creditNoteAmount Decimal             @default(0) @db.Decimal(14, 2)
-  totalAmount      Decimal             @db.Decimal(14, 2)
-  paidAmount       Decimal             @default(0) @db.Decimal(14, 2)
-  status           String
-  createdAt        DateTime            @default(now())
-  order            SalesOrder          @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  customer         Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  items            SalesInvoiceItem[]
-  creditNotes      CreditNote[]
-  allocations      PaymentAllocation[]
-  deliveryStops    DeliveryStop[]
+  id                             String              @id @default(cuid())
+  invoiceNumber                  String              @unique
+  orderId                        String              @unique
+  customerId                     String
+  issueDate                      String
+  dueDate                        String
+  subtotal                       Decimal             @db.Decimal(14, 2)
+  discountAmount                 Decimal             @default(0) @db.Decimal(14, 2)
+  taxAmount                      Decimal             @default(0) @db.Decimal(14, 2)
+  deliveryCharge                 Decimal             @default(0) @db.Decimal(14, 2)
+  creditNoteAmount               Decimal             @default(0) @db.Decimal(14, 2)
+  totalAmount                    Decimal             @db.Decimal(14, 2)
+  paidAmount                     Decimal             @default(0) @db.Decimal(14, 2)
+  status                         String
+  customerNameSnapshot           String?
+  customerBillingAddressSnapshot String?
+  customerPhoneSnapshot          String?
+  warehouseName                  String?
+  salesRepName                   String?
+  notes                          String?             @db.Text
+  idempotencyKey                 String?             @unique
+  createdAt                      DateTime            @default(now())
+  order                          SalesOrder          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customer                       Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  items                          SalesInvoiceItem[]
+  creditNotes                    CreditNote[]
+  allocations                    PaymentAllocation[]
+  deliveryStops                  DeliveryStop[]
 
   @@index([customerId, status, dueDate])
 }
 
 model SalesInvoiceItem {
-  id           String       @id @default(cuid())
-  invoiceId    String
-  productId    String
-  unit         String
-  quantity     Int
-  deliveredQty Int          @default(0)
-  unitPrice    Decimal      @db.Decimal(14, 2)
-  discountPct  Decimal      @default(0) @db.Decimal(5, 2)
-  invoice      SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
-  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  id                  String       @id @default(cuid())
+  invoiceId           String
+  productId           String
+  productNameSnapshot String?
+  productSkuSnapshot  String?
+  unit                String
+  bottlesPerUnit      Int          @default(1)
+  quantity            Int
+  deliveredQty        Int          @default(0)
+  unitPrice           Decimal      @db.Decimal(14, 2)
+  discountPct         Decimal      @default(0) @db.Decimal(5, 2)
+  invoice             SalesInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  product             Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
 }
 
 model CreditNote {
@@ -380,18 +430,23 @@ model CreditNote {
 }
 
 model CustomerPayment {
-  id            String              @id @default(cuid())
-  receiptNumber String              @unique
-  customerId    String
-  date          String
-  method        String
-  amount        Decimal             @db.Decimal(14, 2)
-  status        String              @default("Posted")
-  collectedBy   String
-  reference     String?
-  createdAt     DateTime            @default(now())
-  customer      Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  allocations   PaymentAllocation[]
+  id             String              @id @default(cuid())
+  receiptNumber  String              @unique
+  customerId     String
+  date           String
+  method         String
+  type           String              @default("Payment")
+  amount         Decimal             @db.Decimal(14, 2)
+  status         String              @default("Posted")
+  collectedBy    String
+  reference      String?
+  reversalReason String?             @db.Text
+  reversedBy     String?
+  reversedAt     DateTime?
+  idempotencyKey String?             @unique
+  createdAt      DateTime            @default(now())
+  customer       Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  allocations    PaymentAllocation[]
 
   @@index([customerId, date])
 }
@@ -424,15 +479,16 @@ model SupplierPayment {
 }
 
 model Driver {
-  id            String     @id @default(cuid())
+  id            String      @id @default(cuid())
   name          String
   phone         String
-  licenseNumber String     @unique
+  licenseNumber String      @unique
   vehicleId     String?
-  status        String     @default("Available")
-  createdAt     DateTime   @default(now())
+  status        String      @default("Available")
+  createdAt     DateTime    @default(now())
   vehicles      Vehicle[]
   deliveries    Delivery[]
+  trips         RouteTrip[]
 }
 
 model Vehicle {
@@ -452,20 +508,25 @@ model Vehicle {
   driver                 Driver?         @relation(fields: [driverId], references: [id], onDelete: SetNull)
   deliveries             Delivery[]
   expenses               ExpenseRecord[]
+  trips                  RouteTrip[]
 }
 
 model Delivery {
-  id             String         @id @default(cuid())
-  deliveryNumber String         @unique
-  routeName      String
-  dispatchDate   String
-  vehicleId      String
-  driverId       String
-  status         String
-  createdAt      DateTime       @default(now())
-  vehicle        Vehicle        @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
-  driver         Driver         @relation(fields: [driverId], references: [id], onDelete: Restrict)
-  stops          DeliveryStop[]
+  id                   String         @id @default(cuid())
+  deliveryNumber       String         @unique
+  routeName            String
+  warehouseName        String         @default("Central Distribution Warehouse")
+  dispatchDate         String
+  expectedDeliveryDate String?
+  actualDeliveryDate   String?
+  vehicleId            String
+  driverId             String
+  status               String
+  notes                String?        @db.Text
+  createdAt            DateTime       @default(now())
+  vehicle              Vehicle        @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  driver               Driver         @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  stops                DeliveryStop[]
 
   @@index([dispatchDate, status])
 }
@@ -485,6 +546,7 @@ model DeliveryStop {
   cashCollected    Decimal            @default(0) @db.Decimal(14, 2)
   cashReconciled   Boolean            @default(false)
   podSignedBy      String?
+  deliveredAt      String?
   failureReason    String?
   delivery         Delivery           @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
   order            SalesOrder         @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -522,27 +584,105 @@ model ReturnRecord {
   unit            String
   quantity        Int
   condition       String
+  reason          String?         @db.Text
+  restockable     Boolean         @default(false)
   resolution      String          @default("Pending Review")
   creditAmount    Decimal         @db.Decimal(14, 2)
+  refundAmount    Decimal         @default(0) @db.Decimal(14, 2)
+  creditNoteId    String?
+  tripId          String?
   notes           String?         @db.Text
   createdAt       DateTime        @default(now())
   product         Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
   batch           InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
+  trip            RouteTrip?      @relation(fields: [tripId], references: [id], onDelete: SetNull)
 
   @@index([productId, partyId])
+  @@index([tripId])
 }
 
 model ExpenseRecord {
-  id            String   @id @default(cuid())
+  id            String     @id @default(cuid())
   date          String
   category      String
-  description   String   @db.Text
-  amount        Decimal  @db.Decimal(14, 2)
+  description   String     @db.Text
+  amount        Decimal    @db.Decimal(14, 2)
   paidTo        String
   vehicleId     String?
+  tripId        String?
   paymentMethod String
-  createdAt     DateTime @default(now())
-  vehicle       Vehicle? @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  createdAt     DateTime   @default(now())
+  vehicle       Vehicle?   @relation(fields: [vehicleId], references: [id], onDelete: SetNull)
+  trip          RouteTrip? @relation(fields: [tripId], references: [id], onDelete: SetNull)
 
   @@index([date, category])
+  @@index([vehicleId, date])
+}
+
+/// A van-sales day: lorry + driver + reps load stock, sell direct-invoice, return and settle.
+model RouteTrip {
+  id           String          @id @default(cuid())
+  tripNumber   String          @unique
+  tripDate     String
+  routeName    String
+  vehicleId    String
+  driverId     String
+  /// Planned → Loaded → On Route → Returned → Settled | Cancelled
+  status       String          @default("Planned")
+  openingCash  Decimal         @default(0) @db.Decimal(14, 2)
+  cashHandedIn Decimal         @default(0) @db.Decimal(14, 2)
+  cashVariance Decimal         @default(0) @db.Decimal(14, 2)
+  startMileage Int?
+  endMileage   Int?
+  loadedAt     String?
+  departedAt   String?
+  returnedAt   String?
+  settledAt    String?
+  settledBy    String?
+  notes        String?         @db.Text
+  createdBy    String
+  createdAt    DateTime        @default(now())
+  vehicle      Vehicle         @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  driver       Driver          @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  reps         RouteTripRep[]
+  stock        VanStockItem[]
+  orders       SalesOrder[]
+  returns      ReturnRecord[]
+  expenses     ExpenseRecord[]
+
+  @@index([tripDate, status])
+  @@index([vehicleId, tripDate])
+}
+
+model RouteTripRep {
+  id       String    @id @default(cuid())
+  tripId   String
+  userId   String
+  userName String
+  trip     RouteTrip @relation(fields: [tripId], references: [id], onDelete: Cascade)
+
+  @@unique([tripId, userId])
+  @@index([userId])
+}
+
+/// Stock on a lorry for one trip, per product batch (all quantities in bottles).
+model VanStockItem {
+  id                   String         @id @default(cuid())
+  tripId               String
+  productId            String
+  batchId              String
+  loadedBottles        Int            @default(0)
+  soldBottles          Int            @default(0)
+  returnGoodBottles    Int            @default(0)
+  returnDamagedBottles Int            @default(0)
+  countedGoodBottles   Int            @default(0)
+  damagedOnVanBottles  Int            @default(0)
+  shortageBottles      Int            @default(0)
+  unitCostPerBottle    Decimal        @db.Decimal(14, 2)
+  trip                 RouteTrip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  product              Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch                InventoryBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@unique([tripId, batchId])
+  @@index([tripId, productId])
 }

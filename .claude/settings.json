@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npx tsc --noEmit*)",
+      "Bash(npx vitest run*)",
+      "Bash(npm run lint*)",
+      "Bash(npm run typecheck*)",
+      "Bash(npx prisma migrate status*)",
+      "Bash(git status*)",
+      "Bash(git diff*)",
+      "Bash(git log*)"
+    ],
+    "deny": [
+      "Read(**/node_modules/**)",
+      "Read(client/.next/**)",
+      "Read(server/dist/**)",
+      "Read(server/src/generated/**)",
+      "Read(**/*.tsbuildinfo)",
+      "Read(**/package-lock.json)",
+      "Read(**/.env)"
+    ]
+  }
+}

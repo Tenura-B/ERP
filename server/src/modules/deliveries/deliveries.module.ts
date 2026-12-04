@@ -12,11 +12,13 @@ import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
   allocateFefoBatches,
+  fromCents,
+  getBottlesPerUnit,
   nextDocNumber,
   nowTimestamp,
   recordActivity,
-  roundMoney,
   toBottles,
+  toCents,
   todayIso,
   toNumber,
 } from '../../common/erp-helpers.js';
@@ -28,10 +30,13 @@ import {
 
 const createDeliverySchema = z.object({
   routeName: z.string().trim().min(1),
+  warehouseName: z.string().trim().optional(),
   dispatchDate: z.string().trim().min(1),
+  expectedDeliveryDate: z.string().trim().optional(),
   vehicleId: z.string().min(1),
   driverId: z.string().min(1),
   orderIds: z.array(z.string().min(1)).min(1),
+  notes: z.string().optional(),
 });
 
 const deliveryStatusSchema = z.object({
@@ -54,6 +59,11 @@ const updateStopSchema = z.object({
   podSignedBy: z.string().optional(),
   failureReason: z.string().optional(),
 });
+
+const DISPATCHABLE_ORDER_STATUSES = new Set([
+  'Confirmed',
+  'Partially Delivered',
+]);
 
 @Controller('deliveries')
 export class DeliveriesController {
@@ -87,6 +97,10 @@ export class DeliveriesController {
         );
       }
 
+      const settings = await tx.systemSetting.findUnique({
+        where: { id: 'default' },
+      });
+
       const uniqueOrderIds = Array.from(new Set(body.orderIds));
       const orders = await tx.salesOrder.findMany({
         where: { id: { in: uniqueOrderIds } },
@@ -96,7 +110,9 @@ export class DeliveriesController {
         },
       });
       if (orders.length !== uniqueOrderIds.length) {
-        throw new BadRequestException('One or more selected orders were not found.');
+        throw new BadRequestException(
+          'One or more selected orders were not found.',
+        );
       }
 
       const activeStops = await tx.deliveryStop.findMany({
@@ -112,9 +128,17 @@ export class DeliveriesController {
       }
 
       for (const order of orders) {
-        if (!['Confirmed', 'Picking & Packing'].includes(order.status)) {
+        if (!DISPATCHABLE_ORDER_STATUSES.has(order.status)) {
           throw new BadRequestException(
             `Order ${order.orderNumber} (${order.status}) is not eligible for delivery scheduling.`,
+          );
+        }
+        const hasRemaining = order.items.some(
+          (it) => it.quantity - it.deliveredQty > 0,
+        );
+        if (!hasRemaining) {
+          throw new BadRequestException(
+            `Order ${order.orderNumber} has no remaining undelivered quantities.`,
           );
         }
       }
@@ -130,28 +154,30 @@ export class DeliveriesController {
       let totalRouteCases = 0;
 
       const stopsCreate = orders.map((o) => {
+        const remainingLines = o.items
+          .map((it) => ({
+            item: it,
+            remainingQty: Math.max(0, it.quantity - it.deliveredQty),
+          }))
+          .filter((x) => x.remainingQty > 0);
+
         let plannedBottles = 0;
-        for (const it of o.items) {
-          plannedBottles += toBottles(
-            it.product.bottlesPerCase,
-            it.unit,
-            it.quantity,
-          );
+        for (const { item, remainingQty } of remainingLines) {
+          plannedBottles += toBottles(item.product, item.unit, remainingQty);
         }
-        // Compute case equivalents accurately using product conversion instead of mixing bottles + cases
-        const exactCaseLoad = o.items.reduce((sum, it) => {
-          const perCase = Math.max(1, it.product.bottlesPerCase);
-          return (
-            sum + (it.unit === 'Case' ? it.quantity : it.quantity / perCase)
-          );
+
+        const exactCaseLoad = remainingLines.reduce((sum, { item, remainingQty }) => {
+          const perCase = Math.max(1, item.product.bottlesPerCase);
+          const itemBottles = remainingQty * getBottlesPerUnit(item.product, item.unit);
+          return sum + itemBottles / perCase;
         }, 0);
         const plannedCases = Math.max(1, Math.ceil(exactCaseLoad));
         totalRouteCases += plannedCases;
 
-        const invPaid = o.invoice ? toNumber(o.invoice.paidAmount) : 0;
+        const invPaidCents = o.invoice ? toCents(o.invoice.paidAmount) : 0;
         const cashExpected =
           o.paymentType === 'Cash'
-            ? roundMoney(Math.max(0, toNumber(o.totalAmount) - invPaid))
+            ? fromCents(Math.max(0, toCents(o.totalAmount) - invPaidCents))
             : 0;
 
         return {
@@ -167,11 +193,11 @@ export class DeliveriesController {
           cashCollected: 0,
           cashReconciled: false,
           items: {
-            create: o.items.map((it) => ({
-              orderItemId: it.id,
-              productId: it.productId,
-              unit: it.unit,
-              plannedQty: it.quantity,
+            create: remainingLines.map(({ item, remainingQty }) => ({
+              orderItemId: item.id,
+              productId: item.productId,
+              unit: item.unit,
+              plannedQty: remainingQty,
               deliveredQty: 0,
             })),
           },
@@ -188,18 +214,20 @@ export class DeliveriesController {
         data: {
           deliveryNumber,
           routeName: body.routeName,
+          warehouseName:
+            body.warehouseName?.trim() ||
+            settings?.warehouseName ||
+            'Central Distribution Warehouse',
           dispatchDate: body.dispatchDate,
+          expectedDeliveryDate:
+            body.expectedDeliveryDate?.trim() || body.dispatchDate,
           vehicleId: body.vehicleId,
           driverId: body.driverId,
           status: 'Pending Dispatch',
+          notes: body.notes,
           stops: { create: stopsCreate },
         },
         include: { stops: { include: { items: true } } },
-      });
-
-      await tx.salesOrder.updateMany({
-        where: { id: { in: uniqueOrderIds }, status: 'Confirmed' },
-        data: { status: 'Picking & Packing' },
       });
 
       await recordActivity(
@@ -293,7 +321,9 @@ export class DeliveriesController {
         throw new NotFoundException('Delivery stop not found');
       }
       if (stop.status !== 'Pending') {
-        throw new BadRequestException('Delivery stop has already been finalized.');
+        throw new BadRequestException(
+          'Delivery stop has already been finalized.',
+        );
       }
 
       const settings = await tx.systemSetting.findUnique({
@@ -307,42 +337,57 @@ export class DeliveriesController {
       });
       if (!order) throw new NotFoundException('Order not found');
 
-      // Determine exact per-orderItem delivered quantity
+      const stopItemByOrderItemId = new Map(
+        stop.items.map((si) => [si.orderItemId, si]),
+      );
       const itemMap = new Map(
         (body.deliveredItems ?? []).map((x) => [x.orderItemId, x.deliveredQty]),
       );
 
       let totalDeliveredBottles = 0;
       let totalDeliveredCasesEq = 0;
+      let allOrderItemsDelivered = true;
+      let anyOrderItemDelivered = false;
 
       for (const line of order.items) {
         const perCase = Math.max(1, line.product.bottlesPerCase);
-        let deliveredLineQty = line.quantity;
+        const stopItem = stopItemByOrderItemId.get(line.id);
+        const remainingQty = stopItem
+          ? stopItem.plannedQty
+          : Math.max(0, line.quantity - line.deliveredQty);
+
+        let deliveredLineQty = remainingQty;
 
         if (body.status === 'Failed') {
           deliveredLineQty = 0;
         } else if (body.status === 'Partial') {
           if (itemMap.has(line.id)) {
-            deliveredLineQty = Math.min(
-              line.quantity,
-              Math.max(0, itemMap.get(line.id)!),
-            );
+            const requested = itemMap.get(line.id)!;
+            if (requested > remainingQty) {
+              throw new BadRequestException(
+                `Delivered quantity (${requested}) for ${line.product.name} exceeds remaining fulfillment quantity (${remainingQty}).`,
+              );
+            }
+            deliveredLineQty = Math.max(0, requested);
           } else {
-            // Fallback ratio when legacy clients pass only deliveredCases
             const ratio =
               stop.plannedCases > 0
                 ? Math.min(1, Math.max(0, body.deliveredCases / stop.plannedCases))
                 : 0;
             deliveredLineQty = Math.min(
-              line.quantity,
-              Math.round(line.quantity * ratio),
+              remainingQty,
+              Math.round(remainingQty * ratio),
             );
           }
         }
 
-        const plannedLineBottles = toBottles(perCase, line.unit, line.quantity);
+        const plannedLineBottles = toBottles(
+          line.product,
+          line.unit,
+          remainingQty,
+        );
         const deliveredLineBottles = toBottles(
-          perCase,
+          line.product,
           line.unit,
           deliveredLineQty,
         );
@@ -353,17 +398,16 @@ export class DeliveriesController {
 
         totalDeliveredBottles += deliveredLineBottles;
         totalDeliveredCasesEq +=
-          line.unit === 'Case'
-            ? deliveredLineQty
-            : deliveredLineQty / perCase;
+          (deliveredLineQty * getBottlesPerUnit(line.product, line.unit)) /
+          perCase;
 
-        if (!order.stockDeducted && deliveredLineBottles > 0) {
+        if (deliveredLineBottles > 0 && remainingQty > 0) {
           const allocations = await allocateFefoBatches(
             tx,
             line.productId,
             deliveredLineBottles,
             order.stockReserved ? 'deduct_with_release' : 'deduct_direct',
-            { strict: true, useFefo },
+            { strict: true, useFefo, warehouseZone: order.warehouseZone },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({
@@ -374,16 +418,14 @@ export class DeliveriesController {
                 type: 'DISPATCH_ISSUE',
                 quantityBottles: -alloc.bottles,
                 reference: order.orderNumber,
-                note: `Delivered ${alloc.bottles} bottle(s) via ${stop.delivery.deliveryNumber} (${body.status})`,
+                note: `Delivered ${alloc.bottles} ea via ${stop.delivery.deliveryNumber} (${body.status})`,
                 performedBy: actor.name,
               },
             });
           }
         }
 
-        // Release un-delivered reserved stock on Partial deliveries cleanly
         if (
-          !order.stockDeducted &&
           order.stockReserved &&
           body.status === 'Partial' &&
           undeliveredBottles > 0
@@ -404,22 +446,34 @@ export class DeliveriesController {
                 type: 'RESERVATION_RELEASE',
                 quantityBottles: rel.bottles,
                 reference: order.orderNumber,
-                note: `Released undelivered reservation on partial delivery`,
+                note: 'Released undelivered reservation on partial delivery',
                 performedBy: actor.name,
               },
             });
           }
         }
 
-        await tx.salesOrderItem.update({
-          where: { id: line.id },
-          data: { deliveredQty: deliveredLineQty },
-        });
+        const newDeliveredTotal = Math.min(
+          line.quantity,
+          line.deliveredQty + deliveredLineQty,
+        );
+        if (newDeliveredTotal < line.quantity) {
+          allOrderItemsDelivered = false;
+        }
+        if (newDeliveredTotal > 0) {
+          anyOrderItemDelivered = true;
+        }
 
-        await tx.deliveryStopItem.updateMany({
-          where: { stopId: stop.id, orderItemId: line.id },
-          data: { deliveredQty: deliveredLineQty },
-        });
+        if (deliveredLineQty > 0) {
+          await tx.salesOrderItem.update({
+            where: { id: line.id },
+            data: { deliveredQty: newDeliveredTotal },
+          });
+          await tx.deliveryStopItem.updateMany({
+            where: { stopId: stop.id, orderItemId: line.id },
+            data: { deliveredQty: deliveredLineQty },
+          });
+        }
       }
 
       const recordedCases =
@@ -429,43 +483,59 @@ export class DeliveriesController {
             ? Math.round(totalDeliveredCasesEq)
             : Math.min(stop.plannedCases, body.deliveredCases);
 
+      const nowStr = nowTimestamp();
       await tx.deliveryStop.update({
         where: { id: stopId },
         data: {
           status: body.status,
           deliveredCases: recordedCases,
           deliveredBottles: totalDeliveredBottles,
-          cashCollected: body.status === 'Failed' ? 0 : roundMoney(body.cashCollected),
+          cashCollected:
+            body.status === 'Failed' ? 0 : fromCents(toCents(body.cashCollected)),
           cashReconciled: body.cashReconciled,
           podSignedBy: body.podSignedBy || null,
+          deliveredAt: body.status === 'Failed' ? null : nowStr,
           failureReason:
             body.status === 'Failed' ? body.failureReason || null : null,
         },
       });
 
       const nextOrderStatus =
-        body.status === 'Delivered'
-          ? 'Delivered'
-          : body.status === 'Partial'
+        body.status === 'Failed'
+          ? anyOrderItemDelivered
             ? 'Partially Delivered'
-            : 'Confirmed';
+            : 'Confirmed'
+          : allOrderItemsDelivered
+            ? 'Delivered'
+            : 'Partially Delivered';
 
       await tx.salesOrder.update({
         where: { id: order.id },
         data: {
           status: nextOrderStatus,
-          stockReserved:
-            body.status === 'Failed' ? order.stockReserved : false,
+          stockReserved: body.status === 'Failed' ? order.stockReserved : false,
           stockDeducted:
             body.status === 'Failed'
               ? order.stockDeducted
-              : totalDeliveredBottles > 0,
+              : allOrderItemsDelivered,
+          ...(nextOrderStatus !== order.status
+            ? {
+                statusHistory: {
+                  create: {
+                    fromStatus: order.status,
+                    toStatus: nextOrderStatus,
+                    changedBy: actor.name,
+                    reason: `Delivery ${stop.delivery.deliveryNumber} stop marked ${body.status}`,
+                  },
+                },
+              }
+            : {}),
         },
       });
 
-      // Automatically post CustomerPayment for Driver COD Cash Collected
       if (body.status !== 'Failed' && body.cashCollected > 0) {
-        const cashAmt = roundMoney(body.cashCollected);
+        const cashCents = toCents(body.cashCollected);
+        const cashAmt = fromCents(cashCents);
         const year = new Date().getFullYear();
         const receiptNumber = await nextDocNumber(
           tx,
@@ -480,19 +550,21 @@ export class DeliveriesController {
             where: { id: stop.invoiceId },
           });
           if (inv && inv.status !== 'Voided' && inv.status !== 'Paid') {
-            const invDue = roundMoney(
-              Math.max(0, toNumber(inv.totalAmount) - toNumber(inv.paidAmount)),
+            const invDueCents = Math.max(
+              0,
+              toCents(inv.totalAmount) - toCents(inv.paidAmount),
             );
-            const applied = roundMoney(Math.min(cashAmt, invDue));
-            if (applied > 0) {
+            const appliedCents = Math.min(cashCents, invDueCents);
+            if (appliedCents > 0) {
+              const applied = fromCents(appliedCents);
               allocations.push({ invoiceId: inv.id, amount: applied });
-              const nextPaid = roundMoney(toNumber(inv.paidAmount) + applied);
+              const nextPaidCents = toCents(inv.paidAmount) + appliedCents;
               await tx.salesInvoice.update({
                 where: { id: inv.id },
                 data: {
-                  paidAmount: nextPaid,
+                  paidAmount: fromCents(nextPaidCents),
                   status:
-                    nextPaid >= toNumber(inv.totalAmount)
+                    nextPaidCents >= toCents(inv.totalAmount)
                       ? 'Paid'
                       : 'Partially Paid',
                 },
@@ -507,6 +579,7 @@ export class DeliveriesController {
             customerId: stop.customerId,
             date: todayIso(),
             method: 'Cash',
+            type: 'Payment',
             amount: cashAmt,
             status: 'Posted',
             collectedBy: stop.delivery.driver.name,
@@ -519,14 +592,16 @@ export class DeliveriesController {
           where: { id: stop.customerId },
         });
         if (cust) {
-          const ar = toNumber(cust.outstandingBalance);
-          const nextAr = roundMoney(Math.max(0, ar - cashAmt));
-          const excess = roundMoney(Math.max(0, cashAmt - ar));
+          const arCents = toCents(cust.outstandingBalance);
+          const nextArCents = Math.max(0, arCents - cashCents);
+          const excessCents = Math.max(0, cashCents - arCents);
           await tx.customer.update({
             where: { id: cust.id },
             data: {
-              outstandingBalance: nextAr,
-              ...(excess > 0 ? { creditBalance: { increment: excess } } : {}),
+              outstandingBalance: fromCents(nextArCents),
+              ...(excessCents > 0
+                ? { creditBalance: { increment: fromCents(excessCents) } }
+                : {}),
             },
           });
         }
@@ -547,7 +622,10 @@ export class DeliveriesController {
 
       await tx.delivery.update({
         where: { id: deliveryId },
-        data: { status: delStatus },
+        data: {
+          status: delStatus,
+          ...(allDone ? { actualDeliveryDate: todayIso() } : {}),
+        },
       });
 
       if (allDone) {
@@ -566,7 +644,7 @@ export class DeliveriesController {
         actor,
         'Deliveries',
         `Stop ${body.status}`,
-        `Updated stop on ${stop.delivery.deliveryNumber} (${totalDeliveredBottles} btl delivered, cash LKR ${body.cashCollected.toLocaleString()})`,
+        `Updated stop on ${stop.delivery.deliveryNumber} (${totalDeliveredBottles} ea delivered, cash LKR ${body.cashCollected.toLocaleString()})`,
       );
 
       return { ok: true, message: 'Delivery stop updated cleanly.' };

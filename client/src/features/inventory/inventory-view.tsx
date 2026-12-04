@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Boxes,
   Clock,
+  Eye,
   Layers,
   Plus,
 } from "lucide-react";
@@ -24,12 +25,12 @@ import { KpiCard } from "@/components/ui/kpi-card";
 import { StockFilterBar } from "@/components/inventory/stock-filter-bar";
 import { StockQuantityCell } from "@/components/inventory/stock-quantity-cell";
 import { StockAdjustmentModal } from "@/features/inventory/stock-adjustment-modal";
+import { InventoryDetailDrawer } from "@/features/inventory/inventory-detail-drawer";
 import {
   getBrandStockSummaries,
   getDistinctBrands,
   getDistinctCategories,
   loadCustomCategories,
-  splitCasesAndBottles,
   type StockUnitMode,
 } from "@/lib/inventory-helpers";
 import {
@@ -60,6 +61,9 @@ export function InventoryView() {
   const [modalOpen, setModalOpen] = React.useState(false);
   const [modalProductId, setModalProductId] = React.useState("");
   const [modalBatchId, setModalBatchId] = React.useState("");
+  const [selectedProduct, setSelectedProduct] = React.useState<Product | null>(
+    null
+  );
   const [feedback, setFeedback] = React.useState<string | null>(null);
 
   const openAdjustModal = (targetProductId = "", targetBatchId = "") => {
@@ -163,81 +167,45 @@ export function InventoryView() {
       header: "Product & Brand",
       sortValue: (p) => p.name,
       cell: (p) => (
-        <div>
-          <p className="font-semibold text-slate-900">{p.name}</p>
-          <p className="text-[11px] text-slate-500">
-            {p.brand} · <span className="font-mono">{p.sku}</span> ({p.bottlesPerCase} btl/cs)
+        <div className="max-w-[260px] min-w-0">
+          <p className="truncate font-semibold text-slate-900">{p.name}</p>
+          <p className="truncate text-[11px] text-slate-500">
+            {p.brand} · <span className="font-mono">{p.sku}</span> ({p.bottlesPerCase} ea/cs)
           </p>
         </div>
       ),
     },
     {
-      key: "onHand",
-      header: "On Hand",
-      align: "right",
-      sortValue: (p) => getProductStock(p.id).onHandBottles,
-      cell: (p) => (
-        <StockQuantityCell
-          totalBottles={getProductStock(p.id).onHandBottles}
-          bottlesPerCase={p.bottlesPerCase}
-          unitMode={unitMode}
-        />
-      ),
-    },
-    {
-      key: "caseSplit",
-      header: "Full Cases / Loose Btl",
-      align: "right",
-      cell: (p) => {
-        const s = getProductStock(p.id);
-        const split = splitCasesAndBottles(s.availableBottles, p.bottlesPerCase);
-        return (
-          <div className="tabular-nums text-right">
-            <p className="font-medium text-slate-800">
-              {formatNumber(split.fullCases)} full cs
-            </p>
-            <p className="text-[11px] text-slate-400">
-              {split.looseBottles} loose btl
-            </p>
-          </div>
-        );
-      },
-    },
-    {
-      key: "reserved",
-      header: "Reserved (Orders)",
-      align: "right",
-      cell: (p) => (
-        <StockQuantityCell
-          totalBottles={getProductStock(p.id).reservedBottles}
-          bottlesPerCase={p.bottlesPerCase}
-          unitMode={unitMode}
-          highlightTone="amber"
-        />
-      ),
-    },
-    {
       key: "available",
-      header: "Available to Sell",
+      header: "Available Stock",
       align: "right",
+      className: "pr-6",
       sortValue: (p) => getProductStock(p.id).availableBottles,
       cell: (p) => {
         const s = getProductStock(p.id);
         const availCases = Math.floor(s.availableBottles / p.bottlesPerCase);
         const low = availCases <= p.lowStockThresholdCases;
         return (
-          <StockQuantityCell
-            totalBottles={s.availableBottles}
-            bottlesPerCase={p.bottlesPerCase}
-            unitMode={unitMode}
-            highlightTone={low ? "danger" : "emerald"}
-          />
+          <div className="whitespace-nowrap">
+            <StockQuantityCell
+              totalBottles={s.availableBottles}
+              bottlesPerCase={p.bottlesPerCase}
+              unitMode={unitMode}
+              highlightTone={low ? "danger" : "emerald"}
+            />
+            {s.reservedBottles > 0 && (
+              <p className="text-[11px] font-medium text-amber-700 tabular-nums">
+                {formatNumber(s.reservedBottles)} ea reserved
+              </p>
+            )}
+          </div>
         );
       },
     },
     {
       key: "expiry",
-      header: "Earliest FEFO Expiry",
+      header: "FEFO Expiry",
+      className: "pl-6",
       cell: (p) => {
         const s = getProductStock(p.id);
         if (!s.earliestExpiry) return "—";
@@ -246,8 +214,8 @@ export function InventoryView() {
           <span
             className={
               d <= 30
-                ? "font-medium text-amber-700"
-                : "text-slate-600"
+                ? "font-medium text-amber-700 whitespace-nowrap"
+                : "text-slate-600 whitespace-nowrap"
             }
           >
             {formatDate(s.earliestExpiry)}
@@ -259,45 +227,72 @@ export function InventoryView() {
       key: "value",
       header: "Valuation",
       align: "right",
+      className: "pr-6",
       sortValue: (p) => getProductStock(p.id).stockValue,
       cell: (p) => (
-        <span className="tabular-nums font-semibold text-slate-900">
+        <span className="tabular-nums font-semibold text-slate-900 whitespace-nowrap">
           {formatCurrency(getProductStock(p.id).stockValue)}
         </span>
       ),
     },
     {
       key: "status",
-      header: "Alert Status",
+      header: "Status",
+      className: "pl-6",
       cell: (p) => {
         const s = getProductStock(p.id);
         const availCases = Math.floor(s.availableBottles / p.bottlesPerCase);
-        if (availCases <= 0) return <StatusBadge status="Out of Stock" />;
-        if (availCases <= p.lowStockThresholdCases) {
-          return <StatusBadge status="Low Stock" />;
+        if (availCases <= 0) {
+          return (
+            <div className="whitespace-nowrap">
+              <StatusBadge status="Out of Stock" />
+            </div>
+          );
         }
-        return <StatusBadge status="Healthy" />;
+        if (availCases <= p.lowStockThresholdCases) {
+          return (
+            <div className="whitespace-nowrap">
+              <StatusBadge status="Low Stock" />
+            </div>
+          );
+        }
+        return (
+          <div className="whitespace-nowrap">
+            <StatusBadge status="Healthy" />
+          </div>
+        );
       },
     },
-    ...(canWrite
-      ? [
-          {
-            key: "actions",
-            header: "",
-            align: "right" as const,
-            cell: (p: Product) => (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => openAdjustModal(p.id, "")}
-              >
-                <ArrowUpDown className="h-3.5 w-3.5" />
-                Adjust
-              </Button>
-            ),
-          },
-        ]
-      : []),
+    {
+      key: "actions",
+      header: "",
+      align: "right" as const,
+      cell: (p: Product) => (
+        <div
+          className="flex items-center justify-end gap-1.5 whitespace-nowrap"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {canWrite && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => openAdjustModal(p.id, "")}
+            >
+              <ArrowUpDown className="h-3.5 w-3.5" />
+              Adjust
+            </Button>
+          )}
+          <Button
+            variant="ghost"
+            size="sm"
+            title="Inspect stock, batches & movements"
+            onClick={() => setSelectedProduct(p)}
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      ),
+    },
   ];
 
   const batchColumns: ColumnDef<InventoryBatch>[] = [
@@ -360,7 +355,7 @@ export function InventoryView() {
               unitMode={unitMode}
             />
             <p className="text-[11px] text-slate-400 tabular-nums">
-              {b.reservedBottles} btl reserved · {b.damagedBottles} dmg
+              {b.reservedBottles} ea reserved · {b.damagedBottles} dmg
             </p>
           </div>
         );
@@ -420,14 +415,15 @@ export function InventoryView() {
     },
     {
       key: "qty",
-      header: "Qty (Bottles)",
+      header: "Qty (Ea)",
       align: "right",
+      className: "pr-6",
       cell: (m) => (
         <span
           className={
             m.quantityBottles >= 0
-              ? "font-semibold text-emerald-700 tabular-nums"
-              : "font-semibold text-rose-600 tabular-nums"
+              ? "font-semibold text-emerald-700 tabular-nums whitespace-nowrap"
+              : "font-semibold text-rose-600 tabular-nums whitespace-nowrap"
           }
         >
           {m.quantityBottles > 0 ? `+${m.quantityBottles}` : m.quantityBottles}
@@ -437,12 +433,13 @@ export function InventoryView() {
     {
       key: "ref",
       header: "Reference & Note",
+      className: "pl-6",
       cell: (m) => (
-        <div>
+        <div className="max-w-[260px]">
           <span className="font-mono text-[11px] font-semibold text-slate-700">
             {m.reference}
           </span>
-          <p className="text-[11px] text-slate-500">{m.note}</p>
+          <p className="truncate text-[11px] text-slate-500">{m.note}</p>
         </div>
       ),
     },
@@ -491,7 +488,7 @@ export function InventoryView() {
         />
         <KpiCard
           title="Total Units On Hand"
-          value={`${formatNumber(summary.totalBottles)} btl`}
+          value={`${formatNumber(summary.totalBottles)} ea`}
           sublabel="Across active beverage batches"
           icon={Layers}
           tone="emerald"
@@ -528,27 +525,27 @@ export function InventoryView() {
                   : "border-slate-200 bg-white hover:bg-slate-50"
               }`}
             >
-              <div className="flex items-center justify-between gap-1.5">
-                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 truncate">
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 min-w-0">
                   <span
                     className="h-2 w-2 rounded-full shrink-0"
                     style={{ backgroundColor: b.brandColor }}
                   />
-                  {b.brand}
+                  <span className="truncate">{b.brand}</span>
                 </span>
-                <span className="text-[10px] text-slate-400">
+                <span className="shrink-0 text-[10px] text-slate-400 tabular-nums">
                   {b.skuCount} SKU
                 </span>
               </div>
-              <p className="mt-1.5 text-xs font-bold text-slate-900 tabular-nums">
+              <p className="mt-1.5 truncate text-xs font-bold text-slate-900 tabular-nums">
                 {unitMode === "bottles"
-                  ? `${formatNumber(b.availableBottles)} btl`
+                  ? `${formatNumber(b.availableBottles)} ea`
                   : `${formatNumber(b.fullCasesAvailable)} cs`}
               </p>
-              <p className="text-[10px] text-slate-500 tabular-nums">
+              <p className="truncate text-[10px] text-slate-500 tabular-nums">
                 {unitMode === "bottles"
                   ? `${formatNumber(b.fullCasesAvailable)} full cs`
-                  : `${formatNumber(b.availableBottles)} btl avail`}
+                  : `${formatNumber(b.availableBottles)} ea avail`}
               </p>
             </button>
           );
@@ -589,6 +586,7 @@ export function InventoryView() {
               data={filteredProducts}
               columns={stockColumns}
               keyExtractor={(p) => p.id}
+              onRowClick={(p) => setSelectedProduct(p)}
             />
           )}
           {tab === "batches" && (
@@ -618,6 +616,13 @@ export function InventoryView() {
         onClose={() => setModalOpen(false)}
         onSubmit={adjustStock}
         onPosted={(msg) => setFeedback(msg)}
+      />
+
+      <InventoryDetailDrawer
+        product={selectedProduct}
+        canWrite={canWrite}
+        onClose={() => setSelectedProduct(null)}
+        onAdjust={(productId, batchId) => openAdjustModal(productId, batchId ?? "")}
       />
     </div>
   );

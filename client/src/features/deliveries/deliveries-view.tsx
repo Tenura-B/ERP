@@ -19,6 +19,7 @@ import { Input, Label, Select } from "@/components/ui/form-controls";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
+import { getPackagingBottlesPerUnit } from "@/lib/inventory-helpers";
 import { formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
 
 export function DeliveriesView() {
@@ -34,7 +35,10 @@ export function DeliveriesView() {
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [routeName, setRouteName] = React.useState("");
+  const [warehouseName, setWarehouseName] = React.useState("");
   const [dispatchDate, setDispatchDate] = React.useState("");
+  const [expectedDeliveryDate, setExpectedDeliveryDate] = React.useState("");
+  const [deliveryNotes, setDeliveryNotes] = React.useState("");
   const [vehicleId, setVehicleId] = React.useState("");
   const [driverId, setDriverId] = React.useState("");
   const [selectedOrders, setSelectedOrders] = React.useState<string[]>([]);
@@ -64,9 +68,13 @@ export function DeliveriesView() {
   const dispatchableOrders = state.orders.filter(
     (o) =>
       o.orderType === "Sales Order" &&
-      ["Confirmed", "Picking & Packing"].includes(o.status) &&
+      [
+        "Confirmed",
+        "Partially Delivered",
+      ].includes(o.status) &&
+      o.items.some((it) => it.quantity - it.deliveredQty > 0) &&
       !state.deliveries.some((d) =>
-        d.stops.some((s) => s.orderId === o.id && s.status !== "Failed")
+        d.stops.some((s) => s.orderId === o.id && s.status === "Pending")
       )
   );
 
@@ -74,11 +82,15 @@ export function DeliveriesView() {
     (orderId: string) => {
       const ord = state.orders.find((o) => o.id === orderId);
       if (!ord) return 0;
-      return ord.items.reduce((sum, item) => {
-        if (item.unit === "Case") return sum + item.quantity;
+      const total = ord.items.reduce((sum, item) => {
+        const remQty = Math.max(0, item.quantity - item.deliveredQty);
+        if (remQty <= 0) return sum;
         const prod = state.products.find((p) => p.id === item.productId);
-        return sum + Math.ceil(item.quantity / Math.max(1, prod?.bottlesPerCase ?? 1));
+        const factor = prod ? getPackagingBottlesPerUnit(prod, item.unit) : 1;
+        const perCase = Math.max(1, prod?.bottlesPerCase ?? 1);
+        return sum + (remQty * factor) / perCase;
       }, 0);
+      return Math.max(1, Math.ceil(total));
     },
     [state.orders, state.products]
   );
@@ -94,8 +106,12 @@ export function DeliveriesView() {
 
   const openCreateModal = () => {
     setFormError(null);
+    const today = localTodayIso();
     setRouteName("");
-    setDispatchDate(localTodayIso());
+    setWarehouseName(state.settings.warehouseName);
+    setDispatchDate(today);
+    setExpectedDeliveryDate(today);
+    setDeliveryNotes("");
     setVehicleId("");
     setDriverId("");
     setSelectedOrders([]);
@@ -182,10 +198,13 @@ export function DeliveriesView() {
     try {
       const res = await createDelivery({
         routeName: routeName.trim(),
+        warehouseName: warehouseName.trim() || state.settings.warehouseName,
         dispatchDate,
+        expectedDeliveryDate: expectedDeliveryDate || dispatchDate,
         vehicleId,
         driverId,
         orderIds: selectedOrders,
+        notes: deliveryNotes.trim() || undefined,
       });
       if (res.ok) {
         setFeedback(res);
@@ -412,11 +431,27 @@ export function DeliveriesView() {
               />
             </div>
             <div>
+              <Label>Dispatch Warehouse</Label>
+              <Input
+                value={warehouseName}
+                onChange={(e) => setWarehouseName(e.target.value)}
+                placeholder="Central Distribution Warehouse"
+              />
+            </div>
+            <div>
               <Label>Dispatch Date</Label>
               <Input
                 type="date"
                 value={dispatchDate}
                 onChange={(e) => setDispatchDate(e.target.value)}
+              />
+            </div>
+            <div>
+              <Label>Expected Delivery Date</Label>
+              <Input
+                type="date"
+                value={expectedDeliveryDate}
+                onChange={(e) => setExpectedDeliveryDate(e.target.value)}
               />
             </div>
             <div>

@@ -1,5 +1,41 @@
-import type { Product } from "@/types/erp";
+import type { PackagingUnit, Product } from "@/types/erp";
 import type { ProductStockSummary } from "@/store/erp-store";
+
+export function getPackagingBottlesPerUnit(
+  product: Pick<Product, "bottlesPerCase" | "bottlesPerCarton" | "bottlesPerPack">,
+  unit: PackagingUnit
+): number {
+  if (unit === "Case") return Math.max(1, product.bottlesPerCase);
+  if (unit === "Carton") return Math.max(1, product.bottlesPerCarton ?? 12);
+  if (unit === "Pack") return Math.max(1, product.bottlesPerPack ?? 6);
+  return 1;
+}
+
+export function resolvePackagingUnitPrice(
+  product: Product,
+  unit: PackagingUnit,
+  customerId?: string
+): number {
+  const casePrice =
+    (customerId ? product.customerPrices?.[customerId] : undefined) ??
+    product.wholesalePricePerCase;
+  if (unit === "Case") return casePrice;
+  if (unit === "Carton") {
+    if (product.cartonPrice !== null && product.cartonPrice !== undefined) {
+      return product.cartonPrice;
+    }
+    const perCarton = Math.max(1, product.bottlesPerCarton ?? 12);
+    return Math.round(((casePrice * perCarton) / Math.max(1, product.bottlesPerCase)) * 100) / 100;
+  }
+  if (unit === "Pack") {
+    if (product.packPrice !== null && product.packPrice !== undefined) {
+      return product.packPrice;
+    }
+    const perPack = Math.max(1, product.bottlesPerPack ?? 6);
+    return Math.round(product.sellingPricePerBottle * perPack * 100) / 100;
+  }
+  return product.sellingPricePerBottle;
+}
 
 export type StockUnitMode = "both" | "cases" | "bottles";
 

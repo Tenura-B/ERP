@@ -13,11 +13,12 @@ import { PrismaService } from '../../database/prisma.service.js';
 import {
   addDaysIso,
   allocateFefoBatches,
+  fromCents,
   nextDocNumber,
   nowTimestamp,
   recordActivity,
-  roundMoney,
   toBottles,
+  toCents,
   todayIso,
   toNumber,
 } from '../../common/erp-helpers.js';
@@ -34,10 +35,13 @@ const createReturnSchema = z.object({
   date: z.string().min(1),
   productId: z.string().min(1),
   batchId: z.string().optional(),
-  unit: z.enum(['Case', 'Bottle']),
+  unit: z.enum(['Case', 'Carton', 'Pack', 'Bottle']),
   quantity: z.coerce.number().int().min(1),
-  condition: z.enum(['Good', 'Damaged', 'Expired']),
+  condition: z.enum(['Good', 'Sellable', 'Damaged', 'Expired', 'Opened']),
+  reason: z.string().trim().optional(),
+  restockable: z.boolean().optional(),
   creditAmount: z.coerce.number().min(0),
+  refundAmount: z.coerce.number().min(0).optional().default(0),
   notes: z.string().optional(),
 });
 
@@ -49,6 +53,8 @@ const resolveReturnSchema = z.object({
     'Returned to Supplier',
   ]),
 });
+
+const RESTOCKABLE_CONDITIONS = new Set(['Good', 'Sellable']);
 
 @Controller('returns')
 export class ReturnsController {
@@ -72,6 +78,58 @@ export class ReturnsController {
           where: { id: body.partyId },
         });
         if (!cust) throw new NotFoundException('Customer not found');
+
+        const requestedBottles = toBottles(product, body.unit, body.quantity);
+        const matchedInv = await tx.salesInvoice.findFirst({
+          where: {
+            customerId: cust.id,
+            invoiceNumber: body.referenceNumber,
+            status: { not: 'Voided' },
+          },
+          include: { items: true },
+        });
+        const matchedOrder = !matchedInv
+          ? await tx.salesOrder.findFirst({
+              where: {
+                customerId: cust.id,
+                orderNumber: body.referenceNumber,
+                status: { notIn: ['Cancelled', 'Rejected'] },
+              },
+              include: { items: true },
+            })
+          : null;
+
+        const docItems = matchedInv?.items ?? matchedOrder?.items ?? null;
+        if (docItems) {
+          const soldBottles = docItems
+            .filter((it) => it.productId === product.id)
+            .reduce(
+              (sum, it) => sum + toBottles(product, it.unit, it.quantity),
+              0,
+            );
+          if (soldBottles <= 0) {
+            throw new BadRequestException(
+              `${product.name} is not present on ${body.referenceNumber}.`,
+            );
+          }
+          const priorReturns = await tx.returnRecord.findMany({
+            where: {
+              kind: 'Customer Return',
+              partyId: cust.id,
+              referenceNumber: body.referenceNumber,
+              productId: product.id,
+            },
+          });
+          const priorReturnedBottles = priorReturns.reduce(
+            (sum, r) => sum + toBottles(product, r.unit, r.quantity),
+            0,
+          );
+          if (priorReturnedBottles + requestedBottles > soldBottles) {
+            throw new BadRequestException(
+              `Return quantity (${requestedBottles} ea) exceeds remaining returnable quantity (${Math.max(0, soldBottles - priorReturnedBottles)} ea) on ${body.referenceNumber}.`,
+            );
+          }
+        }
       } else {
         const sup = await tx.supplier.findUnique({
           where: { id: body.partyId },
@@ -84,7 +142,9 @@ export class ReturnsController {
           where: { id: body.batchId },
         });
         if (!batch || batch.productId !== body.productId) {
-          throw new BadRequestException('Selected batch does not match product.');
+          throw new BadRequestException(
+            'Selected batch does not match product.',
+          );
         }
       }
 
@@ -96,11 +156,24 @@ export class ReturnsController {
         3,
       );
 
+      const canRestock = RESTOCKABLE_CONDITIONS.has(body.condition);
+
       const record = await tx.returnRecord.create({
         data: {
-          ...body,
+          kind: body.kind,
+          partyId: body.partyId,
+          referenceNumber: body.referenceNumber,
+          date: body.date,
+          productId: body.productId,
           batchId: body.batchId || null,
-          creditAmount: roundMoney(body.creditAmount),
+          unit: body.unit,
+          quantity: body.quantity,
+          condition: body.condition,
+          reason: body.reason || null,
+          restockable: canRestock ? (body.restockable ?? true) : false,
+          creditAmount: fromCents(toCents(body.creditAmount)),
+          refundAmount: fromCents(toCents(body.refundAmount ?? 0)),
+          notes: body.notes || null,
           returnNumber,
           resolution: 'Pending Review',
         },
@@ -111,10 +184,14 @@ export class ReturnsController {
         actor,
         'Returns',
         'Logged Return',
-        `${returnNumber} (${body.kind} — ${body.quantity} ${body.unit})`,
+        `${returnNumber} (${body.kind} — ${body.quantity} ${body.unit}, ${body.condition})`,
       );
 
-      return { ...record, creditAmount: toNumber(record.creditAmount) };
+      return {
+        ...record,
+        creditAmount: toNumber(record.creditAmount),
+        refundAmount: toNumber(record.refundAmount),
+      };
     });
   }
 
@@ -141,7 +218,7 @@ export class ReturnsController {
             'Only Customer Returns can be restocked into inventory.',
           );
         }
-        if (ret.condition !== 'Good') {
+        if (!RESTOCKABLE_CONDITIONS.has(ret.condition)) {
           throw new BadRequestException(
             `Cannot restock a ${ret.condition} return into sellable stock. Choose Quarantined or Written Off.`,
           );
@@ -161,7 +238,7 @@ export class ReturnsController {
         where: { id: ret.productId },
       });
       if (!prod) throw new NotFoundException('Product not found');
-      const bottles = toBottles(prod.bottlesPerCase, ret.unit, ret.quantity);
+      const bottles = toBottles(prod, ret.unit, ret.quantity);
       const today = todayIso();
 
       if (body.resolution === 'Restocked') {
@@ -205,7 +282,7 @@ export class ReturnsController {
             type: 'RETURN_RESTOCK',
             quantityBottles: bottles,
             reference: ret.returnNumber,
-            note: `Restocked good-condition customer return (${ret.quantity} ${ret.unit})`,
+            note: `Restocked ${ret.condition.toLowerCase()} customer return (${ret.quantity} ${ret.unit})`,
             performedBy: actor.name,
           },
         });
@@ -224,7 +301,9 @@ export class ReturnsController {
             warehouseZone: 'Quarantine Zone',
             onHandBottles: bottles,
             reservedBottles: 0,
-            damagedBottles: ret.condition === 'Good' ? 0 : bottles,
+            damagedBottles: RESTOCKABLE_CONDITIONS.has(ret.condition)
+              ? 0
+              : bottles,
             unitCostPerBottle: toNumber(prod.purchasePricePerBottle),
           },
         });
@@ -236,12 +315,11 @@ export class ReturnsController {
             type: 'ADJUSTMENT',
             quantityBottles: bottles,
             reference: ret.returnNumber,
-            note: `Moved ${bottles} bottle(s) to Quarantine Zone (${ret.condition})`,
+            note: `Moved ${bottles} ea to Quarantine Zone (${ret.condition})`,
             performedBy: actor.name,
           },
         });
       } else if (body.resolution === 'Written Off') {
-        // Deduct physical batch inventory if writing off stock already in warehouse (Supplier Return or target batch)
         const targetBatch = ret.batchId
           ? await tx.inventoryBatch.findUnique({ where: { id: ret.batchId } })
           : ret.kind === 'Supplier Return'
@@ -262,7 +340,7 @@ export class ReturnsController {
           );
           if (avail < bottles) {
             throw new BadRequestException(
-              `Batch ${targetBatch.batchNumber} has only ${avail} unreserved bottles available to write off.`,
+              `Batch ${targetBatch.batchNumber} has only ${avail} unreserved units available to write off.`,
             );
           }
           await tx.inventoryBatch.update({
@@ -307,16 +385,17 @@ export class ReturnsController {
               type: 'SUPPLIER_RETURN',
               quantityBottles: -alloc.bottles,
               reference: ret.returnNumber,
-              note: `Returned ${alloc.bottles} bottle(s) to supplier`,
+              note: `Returned ${alloc.bottles} ea to supplier`,
               performedBy: actor.name,
             },
           });
         }
       }
 
-      // Sync AR / AP financial impact
-      const creditVal = roundMoney(toNumber(ret.creditAmount));
-      if (creditVal > 0) {
+      let linkedCreditNoteId: string | null = ret.creditNoteId ?? null;
+      const creditCents = toCents(ret.creditAmount);
+
+      if (creditCents > 0) {
         if (ret.kind === 'Customer Return') {
           const cust = await tx.customer.findUnique({
             where: { id: ret.partyId },
@@ -331,25 +410,22 @@ export class ReturnsController {
             });
             const year = new Date().getFullYear();
             if (matchedInv) {
-              const due = roundMoney(
-                Math.max(
-                  0,
-                  toNumber(matchedInv.totalAmount) -
-                    toNumber(matchedInv.paidAmount),
-                ),
+              const dueCents = Math.max(
+                0,
+                toCents(matchedInv.totalAmount) - toCents(matchedInv.paidAmount),
               );
-              const invCredit = roundMoney(Math.min(creditVal, due));
-              if (invCredit > 0) {
+              const invCreditCents = Math.min(creditCents, dueCents);
+              if (invCreditCents > 0) {
+                const invCredit = fromCents(invCreditCents);
                 const cnNumber = await nextDocNumber(
                   tx,
                   `CN-${year}`,
                   `CN-${year}`,
                   3,
                 );
-                const nextTotal = roundMoney(
-                  toNumber(matchedInv.totalAmount) - invCredit,
-                );
-                await tx.creditNote.create({
+                const nextTotalCents =
+                  toCents(matchedInv.totalAmount) - invCreditCents;
+                const cn = await tx.creditNote.create({
                   data: {
                     creditNoteNumber: cnNumber,
                     invoiceId: matchedInv.id,
@@ -359,31 +435,35 @@ export class ReturnsController {
                     amount: invCredit,
                   },
                 });
+                linkedCreditNoteId = cn.id;
+
                 await tx.salesInvoice.update({
                   where: { id: matchedInv.id },
                   data: {
-                    creditNoteAmount: roundMoney(
-                      toNumber(matchedInv.creditNoteAmount) + invCredit,
+                    creditNoteAmount: fromCents(
+                      toCents(matchedInv.creditNoteAmount) + invCreditCents,
                     ),
-                    totalAmount: nextTotal,
+                    totalAmount: fromCents(nextTotalCents),
                     status:
-                      toNumber(matchedInv.paidAmount) >= nextTotal
+                      toCents(matchedInv.paidAmount) >= nextTotalCents
                         ? 'Paid'
-                        : toNumber(matchedInv.paidAmount) > 0
+                        : toCents(matchedInv.paidAmount) > 0
                           ? 'Partially Paid'
                           : matchedInv.status,
                   },
                 });
               }
             }
-            const curAr = toNumber(cust.outstandingBalance);
-            const nextAr = roundMoney(Math.max(0, curAr - creditVal));
-            const excess = roundMoney(Math.max(0, creditVal - curAr));
+            const curArCents = toCents(cust.outstandingBalance);
+            const nextArCents = Math.max(0, curArCents - creditCents);
+            const excessCents = Math.max(0, creditCents - curArCents);
             await tx.customer.update({
               where: { id: cust.id },
               data: {
-                outstandingBalance: nextAr,
-                ...(excess > 0 ? { creditBalance: { increment: excess } } : {}),
+                outstandingBalance: fromCents(nextArCents),
+                ...(excessCents > 0
+                  ? { creditBalance: { increment: fromCents(excessCents) } }
+                  : {}),
               },
             });
           }
@@ -395,8 +475,8 @@ export class ReturnsController {
             await tx.supplier.update({
               where: { id: sup.id },
               data: {
-                outstandingPayable: roundMoney(
-                  Math.max(0, toNumber(sup.outstandingPayable) - creditVal),
+                outstandingPayable: fromCents(
+                  Math.max(0, toCents(sup.outstandingPayable) - creditCents),
                 ),
               },
             });
@@ -406,7 +486,10 @@ export class ReturnsController {
 
       const updated = await tx.returnRecord.update({
         where: { id },
-        data: { resolution: body.resolution },
+        data: {
+          resolution: body.resolution,
+          ...(linkedCreditNoteId ? { creditNoteId: linkedCreditNoteId } : {}),
+        },
       });
 
       await recordActivity(
@@ -417,7 +500,11 @@ export class ReturnsController {
         `${ret.returnNumber} → ${body.resolution}`,
       );
 
-      return { ...updated, creditAmount: toNumber(updated.creditAmount) };
+      return {
+        ...updated,
+        creditAmount: toNumber(updated.creditAmount),
+        refundAmount: toNumber(updated.refundAmount),
+      };
     });
   }
 }
