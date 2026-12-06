@@ -77,8 +77,11 @@ export function CollectOrderPaymentModal({
   const [formError, setFormError] = React.useState<string | null>(null);
 
   const entityKey = `${liveOrder?.id ?? ""}-${linkedInvoice?.id ?? ""}-${pendingStatusTransition ?? ""}-${open}`;
-  React.useEffect(() => {
-    if (!open) return;
+  // Reset form when the modal opens or its target changes (state adjusted
+  // during render, not in an effect, to avoid cascading renders).
+  const [prevKey, setPrevKey] = React.useState("");
+  if (open && prevKey !== entityKey) {
+    setPrevKey(entityKey);
     setFormError(null);
     setMethod("Cash");
     setAmount(balanceDue > 0 ? String(balanceDue) : "");
@@ -90,7 +93,7 @@ export function CollectOrderPaymentModal({
           ? `Invoice ${linkedInvoice.invoiceNumber}`
           : ""
     );
-  }, [entityKey, open, balanceDue, liveOrder, linkedInvoice]);
+  }
 
   const numericAmount = Math.round((Number(amount) || 0) * 100) / 100;
   const tenderedNum = Math.round((Number(cashTendered) || 0) * 100) / 100;
