@@ -26,6 +26,7 @@ const posCartItemSchema = z.object({
 
 const checkoutSchema = z.object({
   customerId: z.string().optional(),
+  walkInName: z.string().trim().max(80).optional(),
   paymentMethod: z.enum([
     'Cash',
     'Card',

@@ -30,6 +30,8 @@ import {
 
 export interface PosCheckoutDto {
   customerId?: string;
+  /** Name typed at the counter for an unregistered walk-in customer (printed on the bill). */
+  walkInName?: string;
   paymentMethod: 'Cash' | 'Card' | 'Bank Transfer' | 'Online Payment' | 'Credit';
   amountTendered?: number;
   cartDiscountType?: 'percent' | 'amount';
@@ -445,7 +447,10 @@ export class PosService {
           totalAmount,
           paidAmount: isPaidNow ? totalAmount : 0,
           status: isPaidNow ? 'Paid' : 'Unpaid',
-          customerNameSnapshot: customer.name,
+          customerNameSnapshot:
+            customer.code === 'CUS-WALKIN' && dto.walkInName?.trim()
+              ? dto.walkInName.trim()
+              : customer.name,
           customerBillingAddressSnapshot: customer.billingAddress,
           customerPhoneSnapshot: customer.phone,
           warehouseName:

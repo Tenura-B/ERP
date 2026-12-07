@@ -543,8 +543,6 @@ export async function downloadSamsonsInvoicePdf(
   const sigLineY = 1525;
   ctx.textAlign = "center";
   ctx.fillStyle = "#334155";
-  ctx.font = "italic 28px Georgia, serif";
-  ctx.fillText(data.salesRepName || "S. Fernando", sigCenterX, sigLineY - 14);
   ctx.fillStyle = "#334155";
   ctx.fillRect(sigCenterX - 125, sigLineY, 250, 2);
   ctx.font = "600 16px system-ui, -apple-system, Segoe UI, sans-serif";

@@ -589,6 +589,10 @@ model ReturnRecord {
   creditAmount    Decimal         @db.Decimal(14, 2)
   refundAmount    Decimal         @default(0) @db.Decimal(14, 2)
   creditNoteId    String?
+  /// Free replacement bottles handed to the shop (van exchange).
+  replacementBottles Int          @default(0)
+  /// Extra the shop owes because the price rose since the original sale.
+  priceDifference Decimal         @default(0) @db.Decimal(14, 2)
   tripId          String?
   notes           String?         @db.Text
   createdAt       DateTime        @default(now())
@@ -677,6 +681,11 @@ model VanStockItem {
   countedGoodBottles   Int            @default(0)
   damagedOnVanBottles  Int            @default(0)
   shortageBottles      Int            @default(0)
+  /// Bottles that were already on the lorry when this trip started (carried over).
+  openingBottles       Int            @default(0)
+  /// Good bottles kept on the lorry at settlement for the next trip.
+  carriedOutBottles    Int            @default(0)
+  carryClaimed         Boolean        @default(false)
   unitCostPerBottle    Decimal        @db.Decimal(14, 2)
   trip                 RouteTrip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
   product              Product        @relation(fields: [productId], references: [id], onDelete: Restrict)

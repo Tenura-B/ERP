@@ -96,9 +96,16 @@ body {
  * white-on-navy text disappears. In print we drop all colour, shading, watermark and
  * icons, switch to a monospace face, and enforce a minimum readable size.
  */
+/* Zero page margin stops the browser printing its own header/footer
+   (page title, URL, date); the body padding below restores the margin. */
 @page {
   size: A4 portrait;
-  margin: 10mm 12mm;
+  margin: 0;
+}
+@media print {
+  body {
+    padding: 10mm 12mm !important;
+  }
 }
 @media print {
   .invoice-sheet,

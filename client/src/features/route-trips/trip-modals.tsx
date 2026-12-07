@@ -318,6 +318,7 @@ function EndDayForm({ trip, onClose }: { trip: RouteTrip; onClose: () => void })
   const [count, setCount] = React.useState<Record<string, { cs: string; btl: string; dmg: string }>>({});
   const [cash, setCash] = React.useState("");
   const [odometer, setOdometer] = React.useState("");
+  const [carryOver, setCarryOver] = React.useState(true);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
@@ -351,6 +352,7 @@ function EndDayForm({ trip, onClose }: { trip: RouteTrip; onClose: () => void })
         returnedBottles: l.back,
         damagedBottles: l.dmg,
       })),
+      carryOver,
       cashHandedIn: cash === "" ? undefined : Number(cash),
       endMileage: odometer ? Number(odometer) : undefined,
     });
@@ -365,7 +367,7 @@ function EndDayForm({ trip, onClose }: { trip: RouteTrip; onClose: () => void })
       onClose={onClose}
       size="xl"
       title={`End Day · ${trip.vehicleRegistration}`}
-      description="Enter what came back on the lorry. It goes back into the warehouse; the rest is recorded as today's sales."
+      description="Enter what came back on the lorry. It stays on the lorry for tomorrow (or goes back to the warehouse); the rest is recorded as today's sales. Warehouse/admin confirms this count."
     >
       <div className="space-y-4">
         <ErrorBox message={error} />
@@ -411,6 +413,11 @@ function EndDayForm({ trip, onClose }: { trip: RouteTrip; onClose: () => void })
             )}
           </table>
         </div>
+
+        <label className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-slate-50 px-3 py-2 text-xs text-slate-700">
+          <input type="checkbox" checked={carryOver} onChange={(e) => setCarryOver(e.target.checked)} />
+          Keep leftover good stock on the lorry for the next trip (untick to unload it back to the warehouse)
+        </label>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
@@ -541,7 +548,8 @@ function VanReturnForm({
   const [productId, setProductId] = React.useState("");
   const [qty, setQty] = React.useState("");
   const [condition, setCondition] = React.useState<"Good" | "Damaged" | "Expired">("Good");
-  const [settlement, setSettlement] = React.useState<"Credit Account" | "Cash Refund">("Credit Account");
+  const [settlement, setSettlement] = React.useState<"Credit Account" | "Cash Refund" | "Free Replacement">("Credit Account");
+  const [originalPrice, setOriginalPrice] = React.useState("");
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
 
@@ -556,6 +564,7 @@ function VanReturnForm({
       quantity: Number(qty),
       condition,
       settlement,
+      originalUnitPrice: settlement === "Free Replacement" && originalPrice !== "" ? Number(originalPrice) : undefined,
     });
     setBusy(false);
     if (!res.ok) return setError(res.message);
@@ -600,8 +609,16 @@ function VanReturnForm({
             <Select value={settlement} onChange={(e) => setSettlement(e.target.value as typeof settlement)}>
               <option value="Credit Account">Credit to shop account</option>
               <option value="Cash Refund">Cash refund</option>
+              <option value="Free Replacement">Free replacement (new stock, no charge)</option>
             </Select>
           </div>
+          {settlement === "Free Replacement" && (
+            <div className="col-span-2">
+              <Label>Price per bottle the shop originally paid (LKR)</Label>
+              <Input type="number" min={0} step="0.01" value={originalPrice} onChange={(e) => setOriginalPrice(e.target.value)} placeholder="Leave blank if price has not changed" />
+              <p className="mt-1 text-[11px] text-slate-500">If today&apos;s price is higher, the difference is added to the shop&apos;s account. Condition must be Damaged or Expired.</p>
+            </div>
+          )}
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>Cancel</Button>

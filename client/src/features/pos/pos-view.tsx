@@ -70,6 +70,7 @@ export function PosView() {
 
   // Counter Cart state
   const [customerId, setCustomerId] = React.useState("");
+  const [walkInName, setWalkInName] = React.useState("");
   const [cart, setCart] = React.useState<CartLine[]>([]);
   const [cartDiscountType, setCartDiscountType] = React.useState<
     "percent" | "amount"
@@ -389,6 +390,7 @@ export function PosView() {
     const billDiscNum = Math.max(0, Number(cartDiscountValue) || 0);
     return {
       customerId: customerId || undefined,
+      walkInName: !customerId && walkInName.trim() ? walkInName.trim() : undefined,
       paymentMethod,
       cartDiscountType: billDiscNum > 0 ? cartDiscountType : undefined,
       cartDiscountValue: billDiscNum > 0 ? billDiscNum : undefined,
@@ -406,6 +408,7 @@ export function PosView() {
 
   const resetCartAfterSubmit = () => {
     setCart([]);
+    setWalkInName("");
     setCartDiscountValue("");
     setAmountTendered("");
     setReference("");
@@ -480,13 +483,13 @@ export function PosView() {
         issueDate: todayIso,
         statusLabel: isCredit ? "Credit Sale" : `Paid (${paymentMethod})`,
         billedTo: {
-          name: selectedCustomer?.name ?? "Walk-In Counter Customer",
+          name: selectedCustomer?.name ?? (walkInName.trim() || "Walk-In Counter Customer"),
           address: selectedCustomer?.billingAddress ?? "Warehouse Counter",
           phone: selectedCustomer?.phone,
           email: selectedCustomer?.email,
         },
         shipTo: {
-          name: selectedCustomer?.name ?? "Walk-In Counter Customer",
+          name: selectedCustomer?.name ?? (walkInName.trim() || "Walk-In Counter Customer"),
           address: selectedCustomer?.deliveryAddress ?? "Counter Pickup",
           phone: selectedCustomer?.phone,
         },
@@ -1431,6 +1434,15 @@ export function PosView() {
                       </option>
                     ))}
                   </Select>
+                  {!selectedCustomer && (
+                    <Input
+                      className="mt-1.5"
+                      value={walkInName}
+                      onChange={(e) => setWalkInName(e.target.value)}
+                      placeholder="Customer name (optional, printed on bill)"
+                      maxLength={80}
+                    />
+                  )}
                   {selectedCustomer && (
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <p className="text-slate-500 tabular-nums">

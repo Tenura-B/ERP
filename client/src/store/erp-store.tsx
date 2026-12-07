@@ -105,6 +105,7 @@ export type SaveProductInput = Omit<Product, "id" | "sku" | "barcode"> & {
 };
 
 export interface PosCheckoutInput {
+  walkInName?: string;
   customerId?: string;
   paymentMethod: "Cash" | "Card" | "Bank Transfer" | "Online Payment" | "Credit";
   amountTendered?: number;
@@ -319,7 +320,8 @@ interface ErpContextValue {
       unit: string;
       quantity: number;
       condition: "Good" | "Damaged" | "Expired";
-      settlement: "Credit Account" | "Cash Refund";
+      settlement: "Credit Account" | "Cash Refund" | "Free Replacement";
+      originalUnitPrice?: number;
       invoiceNumber?: string;
       reason?: string;
     }
@@ -339,6 +341,7 @@ interface ErpContextValue {
     input: {
       cashHandedIn?: number;
       endMileage?: number;
+      carryOver?: boolean;
       items?: {
         vanStockItemId: string;
         countedGoodBottles: number;

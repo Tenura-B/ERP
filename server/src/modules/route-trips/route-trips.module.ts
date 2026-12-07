@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
   allocateFefoBatches,
+  deductVanStockInTx,
   fromCents,
   nextDocNumber,
   nowTimestamp,
@@ -96,7 +97,9 @@ const vanReturnSchema = z.object({
   unit: z.enum(UNITS),
   quantity: z.coerce.number().int().min(1),
   condition: z.enum(['Good', 'Damaged', 'Expired']),
-  settlement: z.enum(['Credit Account', 'Cash Refund']),
+  settlement: z.enum(['Credit Account', 'Cash Refund', 'Free Replacement']),
+  /** Free Replacement only: price per bottle the shop originally paid. */
+  originalUnitPrice: z.coerce.number().min(0).optional(),
   invoiceNumber: z.string().trim().optional(),
   reason: z.string().trim().optional(),
 });
@@ -119,6 +122,8 @@ const settleSchema = z.object({
   /** Omit to accept the expected cash (no variance). */
   cashHandedIn: z.coerce.number().min(0).optional(),
   endMileage: z.coerce.number().int().min(0).optional(),
+  /** Keep good leftover stock on the lorry for tomorrow (default). False = unload to warehouse. */
+  carryOver: z.boolean().default(true),
   items: z
     .array(
       z.object({
@@ -332,6 +337,58 @@ export class RouteTripsController {
         'Planned Trip',
         `${tripNumber} — ${vehicle.registrationNumber} / ${driver.name}${reps.length ? ` / ${reps.map((r) => r.name).join(', ')}` : ''}`,
       );
+      // Leftover stock kept on this lorry from earlier days becomes the opening balance.
+      const carried = await tx.vanStockItem.findMany({
+        where: {
+          carryClaimed: false,
+          carriedOutBottles: { gt: 0 },
+          trip: { vehicleId: vehicle.id, status: 'Settled' },
+        },
+      });
+      let carriedBottles = 0;
+      for (const c of carried) {
+        await tx.vanStockItem.upsert({
+          where: { tripId_batchId: { tripId: trip.id, batchId: c.batchId } },
+          update: {
+            loadedBottles: { increment: c.carriedOutBottles },
+            openingBottles: { increment: c.carriedOutBottles },
+          },
+          create: {
+            tripId: trip.id,
+            productId: c.productId,
+            batchId: c.batchId,
+            loadedBottles: c.carriedOutBottles,
+            openingBottles: c.carriedOutBottles,
+            unitCostPerBottle: c.unitCostPerBottle,
+          },
+        });
+        await tx.vanStockItem.update({
+          where: { id: c.id },
+          data: { carryClaimed: true },
+        });
+        carriedBottles += c.carriedOutBottles;
+      }
+      if (carriedBottles > 0) {
+        await tx.routeTrip.update({
+          where: { id: trip.id },
+          data: { status: 'Loaded', loadedAt: nowTimestamp() },
+        });
+        await tx.vehicle.update({
+          where: { id: vehicle.id },
+          data: { status: 'On Route' },
+        });
+        await tx.driver.update({
+          where: { id: driver.id },
+          data: { status: 'On Route' },
+        });
+        await recordActivity(
+          tx,
+          actor,
+          'Van Sales',
+          'Carried Over Stock',
+          `${tripNumber} — ${carriedBottles} ea carried over on ${vehicle.registrationNumber}`,
+        );
+      }
       if (body.items.length) {
         const loaded = await this.loadInTx(tx, trip.id, body.items, actor);
         return { ...loaded, tripId: trip.id };
@@ -702,7 +759,39 @@ export class RouteTripsController {
       });
 
       const isRefund = body.settlement === 'Cash Refund';
-      if (!isRefund) {
+      const isReplacement = body.settlement === 'Free Replacement';
+      let priceDiffCents = 0;
+      if (isReplacement) {
+        if (body.condition === 'Good') {
+          throw new BadRequestException(
+            'Free replacement is only for expired or damaged stock.',
+          );
+        }
+        // Same quantity of fresh stock leaves the lorry free of charge.
+        await deductVanStockInTx(tx, id, prod.id, bottles);
+        const perBottleNowCents = Math.round(unitCents / Math.max(1, toBottles(prod, body.unit, 1)));
+        const originalCents = toCents(body.originalUnitPrice ?? 0);
+        if (body.originalUnitPrice !== undefined && perBottleNowCents > originalCents) {
+          priceDiffCents = (perBottleNowCents - originalCents) * bottles;
+          await tx.customer.update({
+            where: { id: customer.id },
+            data: { outstandingBalance: { increment: fromCents(priceDiffCents) } },
+          });
+        }
+        await tx.stockMovement.create({
+          data: {
+            timestamp: nowTimestamp(),
+            productId: prod.id,
+            batchId,
+            type: 'VAN_EXCHANGE',
+            quantityBottles: 0,
+            reference: trip.tripNumber,
+            note: `${bottles} ea free replacement to ${customer.name} for ${body.condition.toLowerCase()} stock`,
+            performedBy: actor.name,
+          },
+        });
+      }
+      if (!isRefund && !isReplacement) {
         const arCents = toCents(customer.outstandingBalance);
         const applied = Math.min(arCents, valueCents);
         const excess = valueCents - applied;
@@ -734,8 +823,10 @@ export class RouteTripsController {
           reason: body.reason || null,
           restockable: goodCondition,
           resolution: 'Pending Review',
-          creditAmount: isRefund ? 0 : fromCents(valueCents),
+          creditAmount: isRefund || isReplacement ? 0 : fromCents(valueCents),
           refundAmount: isRefund ? fromCents(valueCents) : 0,
+          replacementBottles: isReplacement ? bottles : 0,
+          priceDifference: fromCents(priceDiffCents),
           tripId: id,
           notes: `Collected on van ${trip.vehicle.registrationNumber} (${trip.tripNumber})`,
         },
@@ -749,7 +840,9 @@ export class RouteTripsController {
       );
       return {
         ok: true,
-        message: `${returnNumber} recorded (LKR ${fromCents(valueCents).toLocaleString()} ${isRefund ? 'refunded in cash' : 'credited'}).`,
+        message: isReplacement
+          ? `${returnNumber}: ${bottles} ea replaced free${priceDiffCents ? `; shop owes LKR ${fromCents(priceDiffCents).toLocaleString()} price difference (added to their account)` : ''}.`
+          : `${returnNumber} recorded (LKR ${fromCents(valueCents).toLocaleString()} ${isRefund ? 'refunded in cash' : 'credited'}).`,
       };
     });
   }
@@ -939,16 +1032,31 @@ export class RouteTripsController {
         const short = expected - counted - damagedOnVan;
         const damagedTotal = damagedOnVan + r.returnDamagedBottles;
 
-        if (counted > 0 || damagedTotal > 0) {
+        const keepOnLorry = body.carryOver;
+        if ((!keepOnLorry && counted > 0) || damagedTotal > 0) {
           await tx.inventoryBatch.update({
             where: { id: r.batchId },
             data: {
-              onHandBottles: { increment: counted },
+              onHandBottles: { increment: keepOnLorry ? 0 : counted },
               damagedBottles: { increment: damagedTotal },
             },
           });
         }
-        if (counted > 0) {
+        if (keepOnLorry && counted > 0) {
+          await tx.stockMovement.create({
+            data: {
+              timestamp: nowTimestamp(),
+              productId: r.productId,
+              batchId: r.batchId,
+              type: 'VAN_CARRYOVER',
+              quantityBottles: 0,
+              reference: trip.tripNumber,
+              note: `${counted} ea kept on lorry ${trip.vehicle.registrationNumber} for next trip`,
+              performedBy: actor.name,
+            },
+          });
+        }
+        if (!keepOnLorry && counted > 0) {
           await tx.stockMovement.create({
             data: {
               timestamp: nowTimestamp(),
@@ -996,6 +1104,7 @@ export class RouteTripsController {
             countedGoodBottles: counted,
             damagedOnVanBottles: damagedOnVan,
             shortageBottles: short,
+            carriedOutBottles: keepOnLorry ? counted : 0,
           },
         });
         restocked += counted;
@@ -1038,12 +1147,12 @@ export class RouteTripsController {
         actor,
         'Van Sales',
         'Settled Trip',
-        `${trip.tripNumber}: restocked ${restocked} ea, damaged ${damaged} ea, shortage ${shortage} ea (LKR ${fromCents(shortageCostCents).toLocaleString()}), cash variance LKR ${fromCents(varianceCents).toLocaleString()}`,
+        `${trip.tripNumber}: ${body.carryOver ? 'carried over' : 'restocked'} ${restocked} ea, damaged ${damaged} ea, shortage ${shortage} ea (LKR ${fromCents(shortageCostCents).toLocaleString()}), cash variance LKR ${fromCents(varianceCents).toLocaleString()}`,
       );
       return {
         ok: true,
         sale: daySale,
-        message: `${trip.vehicle.registrationNumber} day closed.${daySale ? ` Sales ${daySale.invoiceNumber}: LKR ${daySale.totalAmount.toLocaleString()}.` : ''} Restocked ${restocked} ea${shortage ? `, shortage ${shortage} ea` : ''}${varianceCents ? `, cash variance LKR ${fromCents(varianceCents).toLocaleString()}` : ''}.`,
+        message: `${trip.vehicle.registrationNumber} day closed.${daySale ? ` Sales ${daySale.invoiceNumber}: LKR ${daySale.totalAmount.toLocaleString()}.` : ''} ${body.carryOver ? 'Kept on lorry' : 'Restocked'} ${restocked} ea${shortage ? `, shortage ${shortage} ea` : ''}${varianceCents ? `, cash variance LKR ${fromCents(varianceCents).toLocaleString()}` : ''}.`,
       };
     });
   }

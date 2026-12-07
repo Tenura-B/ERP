@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   BarChart3,
   Bell,
+  BookOpen,
   Boxes,
   Calculator,
   ChevronDown,
@@ -62,6 +63,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Overview",
     items: [
       { label: "Dashboard", href: "/", permission: "dashboard:view", icon: Home },
+      { label: "User Guide", href: "/guide", permission: "dashboard:view", icon: BookOpen, hidden: true },
     ],
   },
   {

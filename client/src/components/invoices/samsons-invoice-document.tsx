@@ -420,10 +420,7 @@ export function SamsonsInvoiceDocument({
 
           <div className="sm:col-span-5 flex flex-col justify-end items-center sm:items-end pb-1">
             <div className="w-48 text-center">
-              <p className="font-serif italic text-xl text-slate-700 tracking-wide select-none">
-                {data.salesRepName ? data.salesRepName : "S. Fernando"}
-              </p>
-              <div className="mt-1 border-t border-slate-700 pt-1.5 text-[11px] font-medium text-slate-700">
+              <div className="mt-10 border-t border-slate-700 pt-1.5 text-[11px] font-medium text-slate-700">
                 Authorized Signature
               </div>
             </div>

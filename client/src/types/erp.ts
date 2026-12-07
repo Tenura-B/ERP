@@ -528,6 +528,7 @@ export interface VanStockItem {
   soldBottles: number;
   returnGoodBottles: number;
   returnDamagedBottles: number;
+  openingBottles?: number;
   countedGoodBottles: number;
   damagedOnVanBottles: number;
   shortageBottles: number;
