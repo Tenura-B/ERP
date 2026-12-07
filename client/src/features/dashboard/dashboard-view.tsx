@@ -6,17 +6,12 @@ import {
   AlertTriangle,
   ArrowRight,
   Calendar,
-  CheckCircle2,
   Clock,
   CreditCard,
   DollarSign,
-  FileText,
   Layers,
   PackageCheck,
-  Receipt,
-  RotateCcw,
   Search,
-  ShoppingCart,
   TrendingDown,
   TrendingUp,
   Truck,
@@ -34,13 +29,6 @@ import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { SalesPerformanceChart } from "@/components/charts/sales-performance-chart";
 import { TopProductsPieChart } from "@/components/charts/top-products-pie-chart";
-import { UnitModeToggle } from "@/components/inventory/stock-filter-bar";
-import { StockQuantityCell } from "@/components/inventory/stock-quantity-cell";
-import {
-  getDistinctBrands,
-  splitCasesAndBottles,
-  type StockUnitMode,
-} from "@/lib/inventory-helpers";
 import {
   daysUntil,
   formatCurrency,
@@ -49,11 +37,15 @@ import {
 } from "@/lib/utils";
 import { computeFinancialSummary } from "@/lib/financial-helpers";
 import { useLocalTodayIso } from "@/lib/use-local-today";
+import {
+  PERIOD_OPTIONS,
+  inDateRange,
+  resolvePeriod,
+  type PeriodPreset,
+} from "@/lib/date-range";
 
 export function DashboardView() {
   const { state, getProductStock, hasPermission } = useErp();
-  const [invBrand, setInvBrand] = React.useState("All");
-  const [invUnitMode, setInvUnitMode] = React.useState<StockUnitMode>("both");
   const [topPeriod, setTopPeriod] = React.useState<"month" | "all">("all");
   const [vehiclePeriod, setVehiclePeriod] = React.useState<"today" | "month">("month");
 
@@ -64,34 +56,14 @@ export function DashboardView() {
 
   const todayStr = useLocalTodayIso();
   const monthPrefix = todayStr.slice(0, 7);
-
-  const brands = React.useMemo(
-    () => getDistinctBrands(state.products),
-    [state.products]
+  const [period, setPeriod] = React.useState<PeriodPreset>("month");
+  const [customFrom, setCustomFrom] = React.useState("");
+  const [customTo, setCustomTo] = React.useState("");
+  const range = React.useMemo(
+    () => resolvePeriod(period, todayStr, { from: customFrom || undefined, to: customTo || undefined }),
+    [period, todayStr, customFrom, customTo]
   );
 
-  const brandProducts = React.useMemo(
-    () =>
-      state.products.filter(
-        (p) => p.active && (invBrand === "All" || p.brand === invBrand)
-      ),
-    [state.products, invBrand]
-  );
-
-  const brandTotals = React.useMemo(() => {
-    let availableBottles = 0;
-    let availableCases = 0;
-    for (const prod of brandProducts) {
-      const s = getProductStock(prod.id);
-      const split = splitCasesAndBottles(
-        s.availableBottles,
-        prod.bottlesPerCase
-      );
-      availableBottles += s.availableBottles;
-      availableCases += split.fullCases;
-    }
-    return { availableBottles, availableCases };
-  }, [brandProducts, getProductStock]);
 
   const metrics = React.useMemo(() => {
     const invoiceById = new Map(state.invoices.map((inv) => [inv.id, inv]));
@@ -121,9 +93,9 @@ export function DashboardView() {
       0
     );
 
-    const monthlyOrders = monthPrefix
-      ? validSalesOrders.filter((o) => o.orderDate.startsWith(monthPrefix))
-      : [];
+    const monthlyOrders = validSalesOrders.filter((o) =>
+      inDateRange(o.orderDate, range)
+    );
     const monthlyRevenue = monthlyOrders.reduce(
       (s, o) => s + netOrderValue(o),
       0
@@ -183,9 +155,7 @@ export function DashboardView() {
     }
 
     const financial = computeFinancialSummary(state);
-    const monthFinancial = monthPrefix
-      ? computeFinancialSummary(state, monthPrefix)
-      : financial;
+    const monthFinancial = computeFinancialSummary(state, range);
     const vanTripsToday = (state.routeTrips ?? []).filter(
       (t) => t.tripDate === todayStr && t.status !== "Cancelled"
     );
@@ -218,7 +188,7 @@ export function DashboardView() {
       vanInvoicesToday: vanTripsToday.reduce((s, t) => s + t.summary.salesCount, 0),
       vanTripsToday: vanTripsToday.length,
     };
-  }, [state, getProductStock, todayStr, monthPrefix]);
+  }, [state, getProductStock, todayStr, range]);
 
   const vehicleSales = React.useMemo(
     () =>
@@ -479,117 +449,6 @@ export function DashboardView() {
     },
   ];
 
-  const recentTransactions = React.useMemo(() => {
-    const items: {
-      id: string;
-      type: "Sales Invoice" | "Delivery" | "Payment" | "Return";
-      reference: string;
-      party: string;
-      amount: number | null;
-      date: string;
-      href: string;
-    }[] = [];
-
-    for (const inv of state.invoices) {
-      if (inv.status === "Voided") continue;
-      const cust = state.customers.find((c) => c.id === inv.customerId);
-      items.push({
-        id: inv.id,
-        type: "Sales Invoice",
-        reference: inv.invoiceNumber,
-        party: inv.customerNameSnapshot ?? cust?.name ?? "Customer",
-        amount: inv.totalAmount,
-        date: inv.issueDate,
-        href: "/invoices",
-      });
-    }
-
-    for (const del of state.deliveries) {
-      const firstStop = del.stops[0];
-      const cust = state.customers.find((c) => c.id === firstStop?.customerId);
-      items.push({
-        id: del.id,
-        type: "Delivery",
-        reference: del.deliveryNumber,
-        party: cust?.name ?? del.routeName,
-        amount: null,
-        date: del.dispatchDate,
-        href: "/deliveries",
-      });
-    }
-
-    for (const pay of state.customerPayments) {
-      if (pay.status === "Reversed") continue;
-      const cust = state.customers.find((c) => c.id === pay.customerId);
-      items.push({
-        id: pay.id,
-        type: "Payment",
-        reference: pay.receiptNumber,
-        party: cust?.name ?? "Customer",
-        amount: pay.amount,
-        date: pay.date,
-        href: "/payments",
-      });
-    }
-
-    for (const ret of state.returns) {
-      const party =
-        ret.kind === "Customer Return"
-          ? state.customers.find((c) => c.id === ret.partyId)?.name ?? "Customer"
-          : state.suppliers.find((s) => s.id === ret.partyId)?.name ?? "Supplier";
-      items.push({
-        id: ret.id,
-        type: "Return",
-        reference: ret.returnNumber,
-        party,
-        amount: ret.creditAmount,
-        date: ret.date,
-        href: "/returns",
-      });
-    }
-
-    return items.sort((a, b) => b.date.localeCompare(a.date)).slice(0, 5);
-  }, [
-    state.invoices,
-    state.deliveries,
-    state.customerPayments,
-    state.returns,
-    state.customers,
-    state.suppliers,
-  ]);
-
-  const txnBadgeIcon = (type: string) => {
-    if (type === "Sales Invoice") {
-      return (
-        <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium">
-          <Receipt className="h-3.5 w-3.5" />
-          Sales Invoice
-        </span>
-      );
-    }
-    if (type === "Delivery") {
-      return (
-        <span className="inline-flex items-center gap-1.5 text-sky-700 font-medium">
-          <Truck className="h-3.5 w-3.5" />
-          Delivery
-        </span>
-      );
-    }
-    if (type === "Payment") {
-      return (
-        <span className="inline-flex items-center gap-1.5 text-violet-700 font-medium">
-          <CreditCard className="h-3.5 w-3.5" />
-          Payment
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1.5 text-amber-700 font-medium">
-        <RotateCcw className="h-3.5 w-3.5" />
-        Return
-      </span>
-    );
-  };
 
   return (
     <div className="space-y-6 lg:space-y-7">
@@ -624,71 +483,65 @@ export function DashboardView() {
         </div>
       </div>
 
-      {/* 8 Operational KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      {/* Period filter for profit & sales KPIs */}
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-medium text-slate-600">Period</span>
+        <Select
+          aria-label="Dashboard period"
+          value={period}
+          onChange={(e) => setPeriod(e.target.value as PeriodPreset)}
+          className="h-8 w-36 text-xs font-medium text-slate-700"
+        >
+          {PERIOD_OPTIONS.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
+            </option>
+          ))}
+        </Select>
+        {period === "custom" && (
+          <>
+            <Input type="date" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} className="h-8 w-36 text-xs" />
+            <span className="text-slate-400">to</span>
+            <Input type="date" value={customTo} onChange={(e) => setCustomTo(e.target.value)} className="h-8 w-36 text-xs" />
+          </>
+        )}
+        {period !== "all" && period !== "custom" && range.from && (
+          <span className="text-slate-400">
+            {range.from} → {range.to}
+          </span>
+        )}
+      </div>
+
+      {/* KPI cards: profit, sales pace, work queue, receivables */}
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-4">
         <KpiCard
-          title="Net Profit (This Month)"
+          title="Net Profit"
           value={formatCurrency(metrics.monthNetProfit)}
-          sublabel={`Gross ${formatCurrency(metrics.monthGrossProfit)} · All-time ${formatCurrency(metrics.allTimeNetProfit)}`}
+          sublabel={`Gross ${formatCurrency(metrics.monthGrossProfit)}`}
           sublabelTone={metrics.monthNetProfit < 0 ? "negative" : "positive"}
           icon={metrics.monthNetProfit < 0 ? TrendingDown : TrendingUp}
           tone={metrics.monthNetProfit < 0 ? "rose" : "emerald"}
         />
         <KpiCard
-          title="Van Sales Today"
-          value={formatCurrency(metrics.vanSalesToday)}
-          sublabel={`${formatNumber(metrics.vanInvoicesToday)} invoices · ${formatNumber(metrics.vanTripsToday)} ${metrics.vanTripsToday === 1 ? "lorry" : "lorries"} out`}
-          icon={Truck}
-          tone="blue"
-        />
-        <KpiCard
-          title="Total Sales"
-          value={formatCurrency(metrics.totalSales)}
-          sublabel={`${formatNumber(metrics.totalOrders)} active sales orders`}
+          title="Today's Sales"
+          value={formatCurrency(metrics.todaysSales)}
+          sublabel={`${formatNumber(metrics.todaysOrdersCount)} ${metrics.todaysOrdersCount === 1 ? "order" : "orders"} · Van ${formatCurrency(metrics.vanSalesToday)}`}
           icon={Wallet}
           tone="navy"
         />
         <KpiCard
-          title="Today's Sales"
-          value={formatCurrency(metrics.todaysSales)}
-          sublabel={`${formatNumber(metrics.todaysOrdersCount)} ${metrics.todaysOrdersCount === 1 ? "order" : "orders"} today`}
-          icon={TrendingUp}
-          tone="emerald"
-        />
-        <KpiCard
-          title="Monthly Sales"
+          title="Sales"
           value={formatCurrency(metrics.monthlyRevenue)}
-          sublabel={`${formatNumber(metrics.monthlyOrdersCount)} ${metrics.monthlyOrdersCount === 1 ? "order" : "orders"} this month`}
+          sublabel={`${formatNumber(metrics.monthlyOrdersCount)} ${metrics.monthlyOrdersCount === 1 ? "order" : "orders"} in period`}
           icon={DollarSign}
           tone="blue"
         />
         <KpiCard
-          title="Total Orders"
-          value={formatNumber(state.orders.length)}
-          sublabel={`${formatNumber(metrics.totalOrders)} confirmed sales`}
-          icon={ShoppingCart}
-          tone="amber"
-        />
-        <KpiCard
-          title="Pending Orders"
-          value={formatNumber(metrics.pendingOrdersCount)}
-          sublabel="Draft, hold & awaiting confirm"
+          title="Orders Needing Action"
+          value={formatNumber(metrics.pendingOrdersCount + metrics.processingOrdersCount)}
+          sublabel={`${formatNumber(metrics.pendingOrdersCount)} pending · ${formatNumber(metrics.processingOrdersCount)} confirmed`}
           icon={Clock}
           tone="amber"
-        />
-        <KpiCard
-          title="Confirmed Orders"
-          value={formatNumber(metrics.processingOrdersCount)}
-          sublabel="Confirmed & awaiting dispatch"
-          icon={FileText}
-          tone="blue"
-        />
-        <KpiCard
-          title="Completed Orders"
-          value={formatNumber(metrics.completedOrdersCount)}
-          sublabel="Dispatched & delivered"
-          icon={CheckCircle2}
-          tone="emerald"
         />
         <KpiCard
           title="Outstanding Payments"
@@ -1049,155 +902,6 @@ export function DashboardView() {
                   {metrics.expiringSoonCount} Batches
                 </p>
               </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-800">
-                    Available Stock
-                  </span>
-                  <Select
-                    aria-label="Filter dashboard stock by brand"
-                    value={invBrand}
-                    onChange={(e) => setInvBrand(e.target.value)}
-                    className="h-7 w-36 text-xs"
-                  >
-                    <option value="All">All Brands</option>
-                    {brands.map((b) => (
-                      <option key={b} value={b}>
-                        {b}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-                <UnitModeToggle
-                  value={invUnitMode}
-                  onChange={setInvUnitMode}
-                  size="xs"
-                />
-              </div>
-
-              <div className="max-h-44 overflow-y-auto divide-y divide-slate-200/70 rounded-lg border border-slate-200 bg-white">
-                {brandProducts.length === 0 ? (
-                  <p className="p-4 text-center text-xs text-slate-400">
-                    No active beverage SKUs yet. Add products in Products.
-                  </p>
-                ) : (
-                  brandProducts.map((prod) => {
-                    const stock = getProductStock(prod.id);
-                    const availCases = Math.floor(
-                      stock.availableBottles / prod.bottlesPerCase
-                    );
-                    const low = availCases <= prod.lowStockThresholdCases;
-                    return (
-                      <div
-                        key={prod.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-900 truncate">
-                            {prod.name}
-                          </p>
-                          <p className="text-[11px] text-slate-400">
-                            {prod.brand} · {prod.bottlesPerCase} ea/cs
-                          </p>
-                        </div>
-                        <StockQuantityCell
-                          totalBottles={stock.availableBottles}
-                          bottlesPerCase={prod.bottlesPerCase}
-                          unitMode={invUnitMode}
-                          highlightTone={low ? "danger" : "emerald"}
-                        />
-                      </div>
-                    );
-                  })
-                )}
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] text-slate-600 px-0.5 tabular-nums">
-                <span>
-                  {invBrand === "All" ? "Total Available" : `${invBrand} Total`}{" "}
-                  ({brandProducts.length} SKUs)
-                </span>
-                <span className="font-semibold text-slate-900">
-                  {invUnitMode === "bottles"
-                    ? `${formatNumber(brandTotals.availableBottles)} bottles`
-                    : invUnitMode === "cases"
-                      ? `${formatNumber(brandTotals.availableCases)} full cases`
-                      : `${formatNumber(brandTotals.availableCases)} cs · ${formatNumber(brandTotals.availableBottles)} ea`}
-                </span>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* Row 6: Full-Width Recent Transactions */}
-      <div className="w-full">
-        <Card>
-          <CardHeader>
-            <div>
-              <CardTitle>Recent Transactions</CardTitle>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Latest invoices, dispatches, customer collections, and returns
-              </p>
-            </div>
-            <Link
-              href="/accounting"
-              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-[#163b6b]"
-            >
-              View All
-              <ArrowRight className="h-3 w-3" />
-            </Link>
-          </CardHeader>
-          <CardContent className="p-0">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-slate-100 bg-slate-50/70 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="px-6 py-2.5">Type</th>
-                    <th className="px-4 py-2.5">Reference</th>
-                    <th className="px-4 py-2.5">Customer / Party</th>
-                    <th className="px-4 py-2.5">Date</th>
-                    <th className="px-6 py-2.5 text-right">Amount</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {recentTransactions.length === 0 ? (
-                    <tr>
-                      <td
-                        colSpan={5}
-                        className="px-6 py-8 text-center text-xs text-slate-400"
-                      >
-                        No transactions recorded yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    recentTransactions.map((tx) => (
-                      <tr key={tx.id} className="hover:bg-slate-50/80">
-                        <td className="px-6 py-3.5 whitespace-nowrap">
-                          {txnBadgeIcon(tx.type)}
-                        </td>
-                        <td className="px-4 py-3.5 font-mono text-[11px] text-slate-700 whitespace-nowrap">
-                          <Link href={tx.href} className="hover:underline">
-                            {tx.reference}
-                          </Link>
-                        </td>
-                        <td className="px-4 py-3.5 text-slate-700">
-                          {tx.party}
-                        </td>
-                        <td className="px-4 py-3.5 text-slate-500 whitespace-nowrap">
-                          {formatDate(tx.date)}
-                        </td>
-                        <td className="px-6 py-3.5 text-right font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                          {tx.amount !== null ? formatCurrency(tx.amount) : "—"}
-                        </td>
-                      </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
             </div>
           </CardContent>
         </Card>

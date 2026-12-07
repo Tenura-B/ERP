@@ -17,9 +17,11 @@ import {
   formatUnitsFromBottles,
 } from "@/lib/utils";
 import { useLocalTodayIso } from "@/lib/use-local-today";
+import { computeFinancialSummary } from "@/lib/financial-helpers";
 
 type ReportType =
   | "sales"
+  | "pnl"
   | "brand"
   | "customer"
   | "inventory"
@@ -65,6 +67,15 @@ export function ReportsView() {
       : 0;
     return { totalSales, avgDaily, monthlySales, validOrders };
   }, [state.orders, state.invoices, fromDate, toDate, todayStr]);
+
+  const pnl = React.useMemo(
+    () =>
+      computeFinancialSummary(state, {
+        from: fromDate || undefined,
+        to: toDate || undefined,
+      }),
+    [state, fromDate, toDate]
+  );
 
   const brandSummary = React.useMemo(() => {
     const map = new Map<
@@ -115,7 +126,17 @@ export function ReportsView() {
     let header = "";
     let bodyRows: string[] = [];
 
-    if (report === "sales") {
+    if (report === "pnl") {
+      header = "Line,AmountLKR";
+      bodyRows = [
+        ["Revenue", pnl.revenue],
+        ["COGS", pnl.cogs],
+        ["Gross Profit", pnl.grossProfit],
+        ["Operating Expenses", pnl.operatingExpenses],
+        ["Stock Losses", pnl.stockLosses],
+        ["Net Profit", pnl.netProfit],
+      ].map(([l, v]) => `${csvCell(l)},${csvCell(v)}`);
+    } else if (report === "sales") {
       header = "OrderNumber,Customer,OrderDate,PaymentType,Status,NetTotalLKR";
       bodyRows = salesSummary.validOrders.map((o) =>
         [
@@ -231,6 +252,7 @@ export function ReportsView() {
               onChange={setReport}
               tabs={[
                 { id: "sales", label: "Sales Summary" },
+                { id: "pnl", label: "Profit & Loss" },
                 { id: "brand", label: "Brand & Product" },
                 { id: "customer", label: "Customer & AR" },
                 { id: "inventory", label: "Inventory & Movements" },
@@ -238,7 +260,7 @@ export function ReportsView() {
                 { id: "delivery", label: "Delivery Performance" },
               ]}
             />
-            {(report === "sales" || report === "delivery") && (
+            {(report === "sales" || report === "pnl" || report === "delivery") && (
               <div className="flex items-center gap-2 text-xs no-print">
                 <span className="text-slate-500">From</span>
                 <Input
@@ -270,6 +292,48 @@ export function ReportsView() {
               </div>
             )}
           </div>
+
+          {report === "pnl" && (
+            <div className="space-y-4">
+              <p className="text-xs text-slate-500">
+                {fromDate || toDate
+                  ? `Period: ${fromDate || "start"} to ${toDate || "today"}`
+                  : "Period: all time"}
+                . Excludes Draft, Rejected and Cancelled orders.
+              </p>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {[
+                  ["Revenue (net of credits & returns)", pnl.revenue],
+                  ["Cost of Goods Sold", pnl.cogs],
+                  ["Gross Profit", pnl.grossProfit],
+                  ["Operating Expenses", pnl.operatingExpenses],
+                  ["Stock Losses (van)", pnl.stockLosses],
+                  ["Net Profit", pnl.netProfit],
+                ].map(([label, val]) => (
+                  <Card key={label as string} className="p-4 border-slate-200">
+                    <p className="text-xs text-slate-500">{label}</p>
+                    <p
+                      className={`mt-1 text-lg font-bold tabular-nums break-words ${
+                        (val as number) < 0 ? "text-rose-600" : "text-slate-900"
+                      }`}
+                    >
+                      {formatCurrency(val as number)}
+                    </p>
+                  </Card>
+                ))}
+              </div>
+              <p className="text-xs text-slate-500">
+                Gross margin:{" "}
+                {pnl.revenue > 0
+                  ? `${((pnl.grossProfit / pnl.revenue) * 100).toFixed(1)}%`
+                  : "—"}{" "}
+                · Net margin:{" "}
+                {pnl.revenue > 0
+                  ? `${((pnl.netProfit / pnl.revenue) * 100).toFixed(1)}%`
+                  : "—"}
+              </p>
+            </div>
+          )}
 
           {report === "sales" && (
             <div className="space-y-4">

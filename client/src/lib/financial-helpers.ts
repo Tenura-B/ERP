@@ -1,4 +1,5 @@
 import type { ErpState } from "@/types/erp";
+import { inDateRange, type DateRange } from "@/lib/date-range";
 
 export interface FinancialSummary {
   ar: number;
@@ -16,13 +17,18 @@ export interface FinancialSummary {
 
 /**
  * Compute AR/AP, cash & bank balances, COGS, gross profit, and net profit from ERP state.
- * `datePrefix` ("2026-12" for a month, "" for all time) limits the P&L figures
- * (revenue, COGS, expenses, losses); balances are always as of now.
+ * `period` limits the P&L figures (revenue, COGS, expenses, losses): either a
+ * date prefix ("2026-12", "" = all time) or an inclusive {from, to} range.
+ * Balances are always as of now. Draft/Rejected/Cancelled orders are excluded.
  */
 export function computeFinancialSummary(
   state: ErpState,
-  datePrefix = ""
+  period: string | DateRange = ""
 ): FinancialSummary {
+  const inPeriod = (date: string) =>
+    typeof period === "string"
+      ? !period || date.startsWith(period)
+      : inDateRange(date, period);
   const ar = state.customers.reduce((s, c) => s + c.outstandingBalance, 0);
   const ap = state.suppliers.reduce((s, x) => s + x.outstandingPayable, 0);
 
@@ -76,15 +82,19 @@ export function computeFinancialSummary(
   }
 
   const validOrders = state.orders.filter((o) => {
-    if (o.orderType !== "Sales Order" || o.status === "Cancelled") return false;
-    if (datePrefix && !o.orderDate.startsWith(datePrefix)) return false;
+    if (
+      o.orderType !== "Sales Order" ||
+      ["Cancelled", "Rejected", "Draft"].includes(o.status)
+    )
+      return false;
+    if (!inPeriod(o.orderDate)) return false;
     const linked = o.invoiceId ? invoiceById.get(o.invoiceId) : undefined;
     return linked?.status !== "Voided";
   });
 
   // Van returns are credited to the customer's account / refunded without a credit note.
   const vanReturns = state.returns.filter(
-    (r) => r.tripId && (!datePrefix || r.date.startsWith(datePrefix))
+    (r) => r.tripId && inPeriod(r.date)
   );
   const vanReturnValue = vanReturns.reduce(
     (s, r) => s + r.creditAmount + (r.refundAmount ?? 0),
@@ -141,10 +151,10 @@ export function computeFinancialSummary(
 
   const grossProfit = revenue - cogs;
   const operatingExpenses = state.expenses
-    .filter((e) => !datePrefix || e.date.startsWith(datePrefix))
+    .filter((e) => inPeriod(e.date))
     .reduce((s, e) => s + e.amount, 0);
   const stockLosses = (state.routeTrips ?? [])
-    .filter((t) => t.status === "Settled" && (!datePrefix || t.tripDate.startsWith(datePrefix)))
+    .filter((t) => t.status === "Settled" && inPeriod(t.tripDate))
     .reduce((s, t) => s + t.summary.stockLoss, 0);
   const netProfit = grossProfit - operatingExpenses - stockLosses;
 
