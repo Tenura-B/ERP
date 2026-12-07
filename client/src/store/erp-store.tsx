@@ -20,7 +20,6 @@ import type {
   Product,
   ReturnRecord,
   SalesOrder,
-  Supplier,
   SystemSettings,
   SystemUser,
   UserInvite,
@@ -213,32 +212,6 @@ interface ErpContextValue {
     expiryDate?: string;
     note: string;
   }) => Promise<ActionResult>;
-  addSupplier: (
-    supplier: Omit<Supplier, "id" | "outstandingPayable">
-  ) => Promise<ActionResult>;
-  updateSupplier: (
-    supplierId: string,
-    supplier: Omit<Supplier, "id" | "outstandingPayable">
-  ) => Promise<ActionResult>;
-  createPurchaseOrder: (input: {
-    supplierId: string;
-    expectedDate: string;
-    notes?: string;
-    items: { productId: string; casesOrdered: number; costPerCase: number }[];
-  }) => Promise<ActionResult>;
-  receivePurchaseOrder: (input: {
-    poId: string;
-    paymentStatus?: "Unpaid" | "Paid";
-    paymentMethod?: "Cash" | "Bank Transfer" | "Cheque";
-    paymentReference?: string;
-    items: {
-      productId: string;
-      casesReceived: number;
-      batchNumber: string;
-      expiryDate: string;
-    }[];
-  }) => Promise<ActionResult>;
-  cancelPurchaseOrder: (poId: string) => Promise<ActionResult>;
   addCustomer: (
     customer: Omit<Customer, "id" | "outstandingBalance" | "creditBalance">
   ) => Promise<ActionResult>;
@@ -807,46 +780,6 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const adjustStock: ErpContextValue["adjustStock"] = (input) =>
     runMutation("post", "/inventory/adjust", input, "Stock movement posted");
 
-  const addSupplier: ErpContextValue["addSupplier"] = (supplier) =>
-    runMutation("post", "/purchases/suppliers", supplier, "Supplier added");
-
-  const updateSupplier: ErpContextValue["updateSupplier"] = (
-    supplierId,
-    supplier
-  ) =>
-    runMutation(
-      "patch",
-      `/purchases/suppliers/${supplierId}`,
-      supplier,
-      "Supplier updated"
-    );
-
-  const createPurchaseOrder: ErpContextValue["createPurchaseOrder"] = (input) =>
-    runMutation("post", "/purchases/orders", input, "Purchase order created");
-
-  const receivePurchaseOrder: ErpContextValue["receivePurchaseOrder"] = (
-    input
-  ) =>
-    runMutation(
-      "post",
-      `/purchases/orders/${input.poId}/receive`,
-      {
-        paymentStatus: input.paymentStatus,
-        paymentMethod: input.paymentMethod,
-        paymentReference: input.paymentReference,
-        items: input.items,
-      },
-      "GRN received into warehouse inventory"
-    );
-
-  const cancelPurchaseOrder: ErpContextValue["cancelPurchaseOrder"] = (poId) =>
-    runMutation(
-      "patch",
-      `/purchases/orders/${poId}/cancel`,
-      {},
-      "Purchase order cancelled"
-    );
-
   const addCustomer: ErpContextValue["addCustomer"] = (customer) =>
     runMutation("post", "/customers", customer, "Customer registered");
 
@@ -1167,11 +1100,6 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         archiveProduct,
         deleteProduct,
         adjustStock,
-        addSupplier,
-        updateSupplier,
-        createPurchaseOrder,
-        receivePurchaseOrder,
-        cancelPurchaseOrder,
         addCustomer,
         updateCustomer,
         createOrder,

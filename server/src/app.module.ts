@@ -12,7 +12,6 @@ import { JwtAuthGuard, PermissionsGuard } from './modules/auth/auth.guards.js';
 import { BootstrapModule } from './modules/bootstrap/bootstrap.module.js';
 import { ProductsModule } from './modules/products/products.module.js';
 import { InventoryModule } from './modules/inventory/inventory.module.js';
-import { PurchasesModule } from './modules/purchases/purchases.module.js';
 import { CustomersModule } from './modules/customers/customers.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
 import { InvoicesModule } from './modules/invoices/invoices.module.js';
@@ -37,7 +36,6 @@ import { RouteTripsModule } from './modules/route-trips/route-trips.module.js';
     BootstrapModule,
     ProductsModule,
     InventoryModule,
-    PurchasesModule,
     CustomersModule,
     OrdersModule,
     InvoicesModule,

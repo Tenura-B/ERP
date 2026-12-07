@@ -1,10 +1,15 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { env } from "@/lib/env";
 import { ErpProvider } from "@/store/erp-store";
 import { ErpShell } from "@/components/layout/erp-shell";
 import "@fontsource-variable/inter";
 import "./globals.css";
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+};
 
 export const metadata: Metadata = {
   title: `${env.appName} — Beverage Distribution ERP`,

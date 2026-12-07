@@ -233,7 +233,6 @@ function ProductFormContent({
   const bottlesPerCaseNum = Number(form.bottlesPerCase);
   const costNum = Number(form.purchasePricePerBottle);
   const sellNum = Number(form.sellingPricePerBottle);
-  const casePriceNum = Number(form.wholesalePricePerCase);
 
   const hasValidCost =
     form.purchasePricePerBottle !== "" && Number.isFinite(costNum) && costNum >= 0;
@@ -241,22 +240,12 @@ function ProductFormContent({
     form.sellingPricePerBottle !== "" && Number.isFinite(sellNum) && sellNum >= 0;
   const hasValidCaseQty =
     form.bottlesPerCase !== "" && Number.isFinite(bottlesPerCaseNum) && bottlesPerCaseNum >= 1;
-  const hasValidCasePrice =
-    form.wholesalePricePerCase !== "" && Number.isFinite(casePriceNum) && casePriceNum >= 0;
-
   const caseCost =
     hasValidCost && hasValidCaseQty ? costNum * bottlesPerCaseNum : null;
   const bottleMarginPct =
     hasValidCost && hasValidSell && sellNum > 0
       ? ((sellNum - costNum) / sellNum) * 100
       : null;
-  const wholesaleMarginPct =
-    caseCost !== null && hasValidCasePrice && casePriceNum > 0
-      ? ((casePriceNum - caseCost) / casePriceNum) * 100
-      : null;
-  const effectivePerBottleWholesale =
-    hasValidCasePrice && hasValidCaseQty ? casePriceNum / bottlesPerCaseNum : null;
-
   const handleConfirmNewCategory = () => {
     const clean = newCategoryName.trim();
     if (!clean) {
@@ -295,7 +284,7 @@ function ProductFormContent({
       setSubmitError("Low stock alert threshold must be 0 or more cases.");
       return;
     }
-    if (!hasValidCost || !hasValidSell || !hasValidCasePrice) {
+    if (!hasValidCost || !hasValidSell) {
       setSubmitError("Please enter valid numeric pricing values.");
       return;
     }
@@ -312,20 +301,6 @@ function ProductFormContent({
       customerPrices[form.specialCustomerId] = Number(form.specialCasePrice);
     }
 
-    const bottlesPerPackNum = Math.max(1, Math.trunc(Number(form.bottlesPerPack) || 6));
-    const bottlesPerCartonNum = Math.max(
-      1,
-      Math.trunc(Number(form.bottlesPerCarton) || 12)
-    );
-    const packPriceVal =
-      form.packPrice.trim() !== "" && Number(form.packPrice) >= 0
-        ? Number(form.packPrice)
-        : null;
-    const cartonPriceVal =
-      form.cartonPrice.trim() !== "" && Number(form.cartonPrice) >= 0
-        ? Number(form.cartonPrice)
-        : null;
-
     setSubmitting(true);
     const res = await onSave({
       id: form.id,
@@ -334,14 +309,14 @@ function ProductFormContent({
       brand: form.brand.trim(),
       category: form.category.trim(),
       variant: form.variant.trim(),
-      bottlesPerPack: bottlesPerPackNum,
-      bottlesPerCarton: bottlesPerCartonNum,
+      bottlesPerPack: Math.max(1, Math.trunc(Number(form.bottlesPerPack) || 6)),
+      bottlesPerCarton: Math.max(1, Math.trunc(Number(form.bottlesPerCarton) || 12)),
       bottlesPerCase: bottlesPerCaseNum,
       purchasePricePerBottle: costNum,
       sellingPricePerBottle: sellNum,
-      packPrice: packPriceVal,
-      cartonPrice: cartonPriceVal,
-      wholesalePricePerCase: casePriceNum,
+      packPrice: null,
+      cartonPrice: null,
+      wholesalePricePerCase: Math.round(sellNum * bottlesPerCaseNum * 100) / 100,
       lowStockThresholdCases: lowThresholdNum,
       brandColor: form.brandColor || "#163b6b",
       active: form.active,
@@ -643,7 +618,7 @@ function ProductFormContent({
           </h3>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <Label htmlFor="prod-bottles-per-case">Units per Case *</Label>
             <Input
@@ -660,35 +635,6 @@ function ProductFormContent({
             />
           </div>
 
-          <div>
-            <Label htmlFor="prod-bottles-per-carton">Units per Carton</Label>
-            <Input
-              id="prod-bottles-per-carton"
-              type="number"
-              min={1}
-              step={1}
-              value={form.bottlesPerCarton}
-              onChange={(e) =>
-                setForm({ ...form, bottlesPerCarton: e.target.value })
-              }
-              placeholder="e.g. 12"
-            />
-          </div>
-
-          <div>
-            <Label htmlFor="prod-bottles-per-pack">Units per Pack</Label>
-            <Input
-              id="prod-bottles-per-pack"
-              type="number"
-              min={1}
-              step={1}
-              value={form.bottlesPerPack}
-              onChange={(e) =>
-                setForm({ ...form, bottlesPerPack: e.target.value })
-              }
-              placeholder="e.g. 6"
-            />
-          </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -774,25 +720,9 @@ function ProductFormContent({
               Pricing &amp; Margins
             </h3>
           </div>
-          {hasValidSell && hasValidCaseQty && (
-            <button
-              type="button"
-              onClick={() =>
-                setForm((prev) => ({
-                  ...prev,
-                  wholesalePricePerCase: String(
-                    Math.round(sellNum * bottlesPerCaseNum)
-                  ),
-                }))
-              }
-              className="text-[11px] font-medium text-[#163b6b] hover:underline cursor-pointer"
-            >
-              Calculate Case Price ({bottlesPerCaseNum} × {sellNum})
-            </button>
-          )}
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <Label htmlFor="prod-cost">Purchase Cost / Bottle (LKR) *</Label>
             <Input
@@ -825,58 +755,10 @@ function ProductFormContent({
             />
           </div>
 
-          <div>
-            <Label htmlFor="prod-wholesale">Wholesale Case Price (LKR) *</Label>
-            <Input
-              id="prod-wholesale"
-              type="number"
-              min={0}
-              step="0.01"
-              required
-              value={form.wholesalePricePerCase}
-              onChange={(e) =>
-                setForm({ ...form, wholesalePricePerCase: e.target.value })
-              }
-              placeholder="e.g. 3600"
-            />
-          </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <Label htmlFor="prod-pack-price">Pack Price (LKR, optional)</Label>
-            <Input
-              id="prod-pack-price"
-              type="number"
-              min={0}
-              step="0.01"
-              value={form.packPrice}
-              onChange={(e) =>
-                setForm({ ...form, packPrice: e.target.value })
-              }
-              placeholder="Auto-calculated from unit price if blank"
-            />
-          </div>
-          <div>
-            <Label htmlFor="prod-carton-price">Carton Price (LKR, optional)</Label>
-            <Input
-              id="prod-carton-price"
-              type="number"
-              min={0}
-              step="0.01"
-              value={form.cartonPrice}
-              onChange={(e) =>
-                setForm({ ...form, cartonPrice: e.target.value })
-              }
-              placeholder="Auto-calculated from case price if blank"
-            />
-          </div>
-        </div>
-
-        {(caseCost !== null ||
-          bottleMarginPct !== null ||
-          wholesaleMarginPct !== null) && (
-          <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-xs sm:grid-cols-3">
+        {(caseCost !== null || bottleMarginPct !== null) && (
+          <div className="grid grid-cols-1 gap-2 rounded-lg border border-slate-100 bg-slate-50 px-3 py-2.5 text-xs sm:grid-cols-2">
             <div>
               <span className="text-slate-500">Est. Case Cost: </span>
               <span className="font-semibold text-slate-800 tabular-nums">
@@ -894,27 +776,6 @@ function ProductFormContent({
                 >
                   {bottleMarginPct.toFixed(1)}% (
                   {formatCurrency(sellNum - costNum)}/ea)
-                </span>
-              ) : (
-                <span className="text-slate-400">—</span>
-              )}
-            </div>
-            <div>
-              <span className="text-slate-500">Case Margin: </span>
-              {wholesaleMarginPct !== null ? (
-                <span
-                  className={cn(
-                    "font-semibold tabular-nums",
-                    wholesaleMarginPct >= 0
-                      ? "text-emerald-700"
-                      : "text-rose-600"
-                  )}
-                >
-                  {wholesaleMarginPct.toFixed(1)}% (
-                  {effectivePerBottleWholesale !== null
-                    ? `${formatCurrency(effectivePerBottleWholesale)}/ea`
-                    : ""}
-                  )
                 </span>
               ) : (
                 <span className="text-slate-400">—</span>

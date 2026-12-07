@@ -57,7 +57,7 @@ export function Modal({
   return createPortal(
     <div
       className={cn(
-        "fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-0 sm:p-4",
+        "fixed inset-0 z-50 flex items-stretch sm:items-center justify-center bg-slate-900/45 backdrop-blur-[1px] p-0 sm:p-4",
         printable ? "modal-printable" : "no-print"
       )}
       role="dialog"
@@ -72,10 +72,10 @@ export function Modal({
           printable && "modal-printable-card",
           variant === "drawer"
             ? "fixed right-0 top-0 bottom-0 h-full rounded-none sm:rounded-l-2xl max-w-2xl"
-            : cn("rounded-xl max-h-[90vh]", sizeClass)
+            : cn("rounded-none sm:rounded-xl h-full sm:h-auto max-h-full sm:max-h-[90vh]", sizeClass)
         )}
       >
-        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4 no-print">
+        <div className="flex items-start justify-between gap-4 border-b border-slate-200 px-4 py-3 sm:px-6 sm:py-4 no-print">
           <div>
             <h2 className="text-base font-semibold text-slate-900">{title}</h2>
             {description && (
@@ -93,7 +93,7 @@ export function Modal({
         </div>
         <div
           className={cn(
-            "flex-1 overflow-y-auto px-6 py-5",
+            "flex-1 overflow-y-auto px-4 py-4 sm:px-6 sm:py-5",
             printable && "modal-printable-body"
           )}
         >

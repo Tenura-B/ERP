@@ -17,7 +17,6 @@ import {
   FileText,
   Home,
   KeyRound,
-  Loader2,
   LogOut,
   Menu,
   MapPinned,
@@ -29,7 +28,6 @@ import {
   Shield,
   ShieldAlert,
   ShoppingBag,
-  ShoppingCart,
   Truck,
   Users,
   Wallet,
@@ -40,6 +38,7 @@ import { useErp } from "@/store/erp-store";
 import { cn, daysUntil, formatCurrency } from "@/lib/utils";
 import { useLocalTodayIso } from "@/lib/use-local-today";
 import { Modal } from "@/components/ui/modal";
+import { PageSkeleton } from "@/components/layout/page-skeleton";
 import { Button } from "@/components/ui/button";
 import { Input, Label } from "@/components/ui/form-controls";
 
@@ -81,7 +80,6 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { label: "Products", href: "/products", permission: "products:read", icon: Package },
       { label: "Inventory", href: "/inventory", permission: "inventory:read", icon: Boxes },
-      { label: "Purchases", href: "/purchases", permission: "purchases:read", icon: ShoppingCart },
       { label: "Returns", href: "/returns", permission: "returns:read", icon: RotateCcw },
     ],
   },
@@ -654,7 +652,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
                     className="fixed inset-0 z-30"
                     onClick={() => setAlertsOpen(false)}
                   />
-                  <div className="absolute right-0 z-40 mt-2 w-80 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+                  <div className="fixed right-2 left-2 top-16 z-40 sm:absolute sm:left-auto sm:right-0 sm:top-auto mt-2 sm:w-80 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
                     <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5">
                       <span className="text-xs font-semibold text-slate-900">
                         Operational Alerts ({alerts.length})
@@ -662,7 +660,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
                       <button
                         type="button"
                         onClick={() => setAlertsOpen(false)}
-                        className="text-[11px] text-slate-500 hover:text-slate-800 cursor-pointer"
+                        className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-100 cursor-pointer"
                       >
                         Close
                       </button>
@@ -674,22 +672,27 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
                         </p>
                       ) : (
                         alerts.map((al) => (
-                          <Link
+                          <div
                             key={al.id}
-                            href={al.href}
-                            onClick={() => setAlertsOpen(false)}
-                            className="flex items-start gap-2.5 px-4 py-2.5 hover:bg-slate-50"
+                            className="flex items-start gap-2.5 px-4 py-3"
                           >
-                            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
-                            <div className="min-w-0">
-                              <p className="text-xs font-medium text-slate-800 truncate">
+                            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-slate-900">
                                 {al.title}
                               </p>
-                              <p className="text-[11px] text-slate-500 truncate">
+                              <p className="mt-0.5 text-[11px] leading-snug text-slate-500">
                                 {al.detail}
                               </p>
                             </div>
-                          </Link>
+                            <Link
+                              href={al.href}
+                              onClick={() => setAlertsOpen(false)}
+                              className="shrink-0 rounded-md border border-[#163b6b] bg-[#163b6b] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#0f2c52]"
+                            >
+                              View
+                            </Link>
+                          </div>
                         ))
                       )}
                     </div>
@@ -781,7 +784,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
         </header>
 
         {/* Page Body */}
-        <main className="flex-1 p-5 sm:p-7 lg:p-8 max-w-[1440px] w-full mx-auto">
+        <main className="flex-1 p-3 sm:p-7 lg:p-8 max-w-[1440px] w-full mx-auto">
           {serverError && !authOffline && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 no-print">
               <span>
@@ -818,18 +821,9 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
               </div>
             </div>
           ) : authPending ? (
-            <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3 text-center">
-              <Loader2 className="h-7 w-7 animate-spin text-[#163b6b]" />
-              <p className="text-sm font-medium text-slate-700">
-                {authStatus === "unauthenticated"
-                  ? "Redirecting to sign in..."
-                  : "Verifying DrinkFlow ERP session..."}
-              </p>
-            </div>
+            <PageSkeleton />
           ) : loading ? (
-            <div className="flex min-h-[50vh] items-center justify-center text-xs text-slate-500">
-              Loading live DrinkFlow ERP data from MySQL...
-            </div>
+            <PageSkeleton />
           ) : activeUser.mustChangePassword ? (
             <div className="mx-auto max-w-md rounded-2xl border border-amber-200 bg-white p-6 shadow-sm space-y-4 mt-10">
               <div className="flex items-center gap-3">
