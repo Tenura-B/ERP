@@ -84,3 +84,73 @@ body {
     background: #ffffff !important;
   }
 }
+
+/*
+ * Dot-matrix (Epson LQ-310) friendly invoice printing on A4 cut sheets.
+ * 24-pin printers are monochrome: coloured fills print as slow, heavy blocks and
+ * white-on-navy text disappears. In print we drop all colour, shading, watermark and
+ * icons, switch to a monospace face, and enforce a minimum readable size.
+ */
+@page {
+  size: A4 portrait;
+  margin: 10mm 12mm;
+}
+@media print {
+  .invoice-sheet,
+  .invoice-sheet * {
+    color: #000 !important;
+    background: none !important;
+    background-image: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+    border-color: #000 !important;
+    font-family: "Courier New", Courier, monospace !important;
+    font-size: 10pt !important;
+    line-height: 1.3 !important;
+    letter-spacing: 0 !important;
+    -webkit-print-color-adjust: economy;
+    print-color-adjust: economy;
+  }
+  .invoice-sheet {
+    border: 0 !important;
+    border-radius: 0 !important;
+    overflow: visible !important;
+  }
+  .invoice-sheet [aria-hidden="true"],
+  .invoice-sheet svg,
+  .invoice-sheet img {
+    display: none !important;
+  }
+  .invoice-sheet .text-2xl,
+  .invoice-sheet .text-3xl {
+    font-size: 16pt !important;
+    font-weight: 700 !important;
+  }
+  .invoice-sheet .font-bold,
+  .invoice-sheet .font-extrabold,
+  .invoice-sheet .font-semibold,
+  .invoice-sheet th {
+    font-weight: 700 !important;
+  }
+  .invoice-sheet table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+  .invoice-sheet th,
+  .invoice-sheet td {
+    border: 0.5pt solid #000 !important;
+    padding: 2pt 4pt !important;
+  }
+  .invoice-sheet thead {
+    display: table-header-group;
+  }
+  .invoice-sheet tr {
+    page-break-inside: avoid;
+    break-inside: avoid;
+  }
+  /* Header block: ruled box instead of a navy banner */
+  .invoice-sheet > div:first-child {
+    border-bottom: 1pt solid #000 !important;
+    padding: 0 0 6pt 0 !important;
+  }
+}

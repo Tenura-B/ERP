@@ -18,7 +18,6 @@ import type {
   PurchaseOrder,
   Supplier,
   SupplierInvoice,
-  WarehouseZone,
 } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -95,9 +94,6 @@ export function PurchasesView() {
   const [poNotes, setPoNotes] = React.useState("");
 
   // Receive GRN state
-  const [grnZone, setGrnZone] = React.useState<WarehouseZone>(
-    "Chilled Beverage Bay"
-  );
   const [grnBatch, setGrnBatch] = React.useState("");
   const [grnExpiry, setGrnExpiry] = React.useState("");
   const [grnQtyMap, setGrnQtyMap] = React.useState<Record<string, string>>({});
@@ -178,7 +174,6 @@ export function PurchasesView() {
 
   const openReceiveModal = (po: PurchaseOrder) => {
     setFormError(null);
-    setGrnZone("Chilled Beverage Bay");
     setGrnBatch(`LOT-${po.poNumber.slice(-3)}-${new Date().getMonth() + 1}`);
     setGrnExpiry(addLocalDaysIso(180));
     const sup = state.suppliers.find((s) => s.id === po.supplierId);
@@ -561,7 +556,6 @@ export function PurchasesView() {
     try {
       const res = await receivePurchaseOrder({
         poId: receiveTarget.id,
-        warehouseZone: grnZone,
         paymentStatus: canPay ? grnPaymentStatus : "Unpaid",
         paymentMethod: grnPaymentStatus === "Paid" ? grnPaymentMethod : undefined,
         paymentReference:
@@ -935,17 +929,6 @@ export function PurchasesView() {
             </div>
           )}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <Label>Warehouse Storage Zone</Label>
-              <Select
-                value={grnZone}
-                onChange={(e) => setGrnZone(e.target.value as WarehouseZone)}
-              >
-                <option value="Chilled Beverage Bay">Chilled Beverage Bay</option>
-                <option value="Ambient High-Bay">Ambient High-Bay</option>
-                <option value="Water & Juice Rack">Water & Juice Rack</option>
-              </Select>
-            </div>
             <div>
               <Label>Batch Number *</Label>
               <Input

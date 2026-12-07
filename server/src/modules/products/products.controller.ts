@@ -27,15 +27,6 @@ const productSchema = z.object({
   active: z.boolean().default(true),
   customerPrices: z.record(z.string(), z.coerce.number()).optional(),
   openingCases: z.coerce.number().int().min(0).optional().default(0),
-  openingZone: z
-    .enum([
-      'Chilled Beverage Bay',
-      'Ambient High-Bay',
-      'Water & Juice Rack',
-      'Quarantine Zone',
-    ])
-    .optional()
-    .default('Ambient High-Bay'),
   openingExpiryDate: z.string().trim().optional(),
   openingBatchNumber: z.string().trim().optional(),
 });

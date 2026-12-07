@@ -26,7 +26,6 @@ import type {
   UserInvite,
   UserRole,
   Vehicle,
-  WarehouseZone,
 } from "@/types/erp";
 
 const emptySettings: SystemSettings = {
@@ -102,7 +101,6 @@ export type SaveProductInput = Omit<Product, "id" | "sku" | "barcode"> & {
   id?: string;
   sku?: string;
   openingCases?: number;
-  openingZone?: WarehouseZone;
   openingExpiryDate?: string;
   openingBatchNumber?: string;
 };
@@ -150,7 +148,6 @@ export interface OrderUpsertInput {
   deliveryDate: string;
   paymentType: "Cash" | "Credit";
   warehouseName?: string;
-  warehouseZone?: string;
   salesRepId?: string;
   salesRepName?: string;
   orderDiscountType?: "percent" | "amount" | null;
@@ -206,7 +203,6 @@ interface ErpContextValue {
   adjustStock: (input: {
     productId: string;
     batchId?: string;
-    warehouseZone: WarehouseZone;
     type:
       | "ADJUSTMENT"
       | "DAMAGED_WRITEOFF"
@@ -232,7 +228,6 @@ interface ErpContextValue {
   }) => Promise<ActionResult>;
   receivePurchaseOrder: (input: {
     poId: string;
-    warehouseZone: WarehouseZone;
     paymentStatus?: "Unpaid" | "Paid";
     paymentMethod?: "Cash" | "Bank Transfer" | "Cheque";
     paymentReference?: string;
@@ -303,31 +298,6 @@ interface ErpContextValue {
     method: PaymentMethod;
     amount: number;
     reference?: string;
-  }) => Promise<ActionResult>;
-  createDelivery: (input: {
-    routeName?: string;
-    warehouseName?: string;
-    dispatchDate: string;
-    expectedDeliveryDate?: string;
-    vehicleId: string;
-    driverId: string;
-    orderIds: string[];
-    notes?: string;
-  }) => Promise<ActionResult>;
-  updateDeliveryStatus: (
-    deliveryId: string,
-    status: "Pending Dispatch" | "Loading" | "In Transit"
-  ) => Promise<ActionResult>;
-  updateDeliveryStop: (input: {
-    deliveryId: string;
-    stopId: string;
-    status: "Delivered" | "Partial" | "Failed";
-    deliveredCases: number;
-    deliveredItems?: { orderItemId: string; deliveredQty: number }[];
-    cashCollected: number;
-    cashReconciled: boolean;
-    podSignedBy?: string;
-    failureReason?: string;
   }) => Promise<ActionResult>;
   createTrip: (input: {
     tripDate: string;
@@ -766,7 +736,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         reservedBottles += batch.reservedBottles;
         damagedBottles += batch.damagedBottles;
         stockValue += batch.onHandBottles * batch.unitCostPerBottle;
-        if (batch.warehouseZone === "Quarantine Zone") {
+        if (batch.quarantined) {
           quarantinedBottles += batch.onHandBottles;
         } else {
           sellableBottles += Math.max(
@@ -861,7 +831,6 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       "post",
       `/purchases/orders/${input.poId}/receive`,
       {
-        warehouseZone: input.warehouseZone,
         paymentStatus: input.paymentStatus,
         paymentMethod: input.paymentMethod,
         paymentReference: input.paymentReference,
@@ -969,36 +938,6 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       "/payments/supplier",
       input,
       "Supplier payment recorded"
-    );
-
-  const createDelivery: ErpContextValue["createDelivery"] = (input) =>
-    runMutation("post", "/deliveries", input, "Delivery route created");
-
-  const updateDeliveryStatus: ErpContextValue["updateDeliveryStatus"] = (
-    deliveryId,
-    status
-  ) =>
-    runMutation(
-      "patch",
-      `/deliveries/${deliveryId}/status`,
-      { status },
-      `Delivery marked ${status}`
-    );
-
-  const updateDeliveryStop: ErpContextValue["updateDeliveryStop"] = (input) =>
-    runMutation(
-      "patch",
-      `/deliveries/${input.deliveryId}/stops/${input.stopId}`,
-      {
-        status: input.status,
-        deliveredCases: input.deliveredCases,
-        deliveredItems: input.deliveredItems,
-        cashCollected: input.cashCollected,
-        cashReconciled: input.cashReconciled,
-        podSignedBy: input.podSignedBy,
-        failureReason: input.failureReason,
-      },
-      "Delivery stop updated"
     );
 
   const createTrip: ErpContextValue["createTrip"] = (input) =>
@@ -1245,9 +1184,6 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         recordCustomerPayment,
         reverseCustomerPayment,
         recordSupplierPayment,
-        createDelivery,
-        updateDeliveryStatus,
-        updateDeliveryStop,
         createTrip,
         createRep,
         loadTrip,

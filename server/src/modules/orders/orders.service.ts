@@ -43,7 +43,6 @@ export interface UpsertOrderDto {
   deliveryDate: string;
   paymentType: 'Cash' | 'Credit';
   warehouseName?: string;
-  warehouseZone?: string;
   salesRepId?: string;
   salesRepName?: string;
   orderDiscountType?: 'percent' | 'amount' | null;
@@ -151,7 +150,6 @@ export class OrdersService {
     paymentType: string;
     status: string;
     warehouseName: string;
-    warehouseZone: string | null;
     salesRepId: string | null;
     salesRepName: string | null;
     orderDiscountType: string | null;
@@ -546,7 +544,6 @@ export class OrdersService {
         : await nextDocNumber(tx, `ORD-${year}`, `ORD-${year}`, 3);
 
       const useFefo = settings?.fefoEnabled ?? true;
-      const targetZone = dto.warehouseZone?.trim() || null;
 
       if (reservesStock) {
         for (const [productId, reqInfo] of bottlesByProduct.entries()) {
@@ -555,7 +552,7 @@ export class OrdersService {
             productId,
             reqInfo.needed,
             'reserve',
-            { strict: true, useFefo, warehouseZone: targetZone },
+            { strict: true, useFefo },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({
@@ -590,7 +587,6 @@ export class OrdersService {
           paymentType: dto.paymentType,
           status: initialStatus,
           warehouseName,
-          warehouseZone: targetZone,
           salesRepId: dto.salesRepId?.trim() || actor.id,
           salesRepName: dto.salesRepName?.trim() || actor.name,
           orderDiscountType: dto.orderDiscountType ?? null,
@@ -766,8 +762,6 @@ export class OrdersService {
         );
       }
 
-      const targetZone = dto.warehouseZone?.trim() || existing.warehouseZone;
-
       if (shouldReserve) {
         for (const [productId, reqInfo] of bottlesByProduct.entries()) {
           const allocations = await allocateFefoBatches(
@@ -775,7 +769,7 @@ export class OrdersService {
             productId,
             reqInfo.needed,
             'reserve',
-            { strict: true, useFefo, warehouseZone: targetZone },
+            { strict: true, useFefo },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({
@@ -807,7 +801,6 @@ export class OrdersService {
           paymentType: dto.paymentType,
           status: nextStatus,
           warehouseName: dto.warehouseName?.trim() || existing.warehouseName,
-          warehouseZone: targetZone,
           salesRepId: dto.salesRepId?.trim() || existing.salesRepId,
           salesRepName: dto.salesRepName?.trim() || existing.salesRepName,
           orderDiscountType: dto.orderDiscountType ?? null,
@@ -1010,7 +1003,7 @@ export class OrdersService {
               productId,
               bottles,
               'reserve',
-              { strict: true, useFefo, warehouseZone: order.warehouseZone },
+              { strict: true, useFefo },
             );
             for (const alloc of allocations) {
               await tx.stockMovement.create({
@@ -1050,7 +1043,7 @@ export class OrdersService {
             line.productId,
             bottles,
             stockReserved ? 'deduct_with_release' : 'deduct_direct',
-            { strict: true, useFefo, warehouseZone: order.warehouseZone },
+            { strict: true, useFefo },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({

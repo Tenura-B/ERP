@@ -105,7 +105,6 @@ describe('Sales order discount approval workflow (e2e)', () => {
         brandColor: '#ef4444',
         active: true,
         openingCases: 4,
-        openingZone: 'Ambient High-Bay',
         openingExpiryDate: '2027-12-31',
       });
     expect(prod.status, JSON.stringify(prod.body)).toBe(201);

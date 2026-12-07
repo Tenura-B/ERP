@@ -95,7 +95,6 @@ describe('Van sales route trips (e2e)', () => {
         batchNumber: 'VB-1',
         expiryDate: '2030-01-01',
         receivedDate: '2026-01-01',
-        warehouseZone: 'A',
         onHandBottles: 120,
         unitCostPerBottle: 280,
       },

@@ -697,7 +697,7 @@ export class PosService {
             line.productId,
             bottles,
             'release',
-            { strict: false, useFefo, warehouseZone: order.warehouseZone },
+            { strict: false, useFefo },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({
@@ -795,7 +795,7 @@ export class PosService {
             line.productId,
             bottles,
             order.stockReserved ? 'deduct_with_release' : 'deduct_direct',
-            { strict: true, useFefo, warehouseZone: order.warehouseZone },
+            { strict: true, useFefo },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({

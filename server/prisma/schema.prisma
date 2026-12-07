@@ -145,7 +145,7 @@ model InventoryBatch {
   batchNumber       String
   expiryDate        String
   receivedDate      String
-  warehouseZone     String
+  quarantined       Boolean         @default(false)
   onHandBottles     Int             @default(0)
   reservedBottles   Int             @default(0)
   damagedBottles    Int             @default(0)
@@ -302,7 +302,6 @@ model SalesOrder {
   paymentType             String
   status                  String
   warehouseName           String               @default("Central Distribution Warehouse")
-  warehouseZone           String?
   salesRepId              String?
   salesRepName            String?
   orderDiscountType       String?

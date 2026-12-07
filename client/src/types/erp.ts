@@ -24,19 +24,13 @@ export interface Product {
   customerPrices?: Record<string, number>;
 }
 
-export type WarehouseZone =
-  | "Chilled Beverage Bay"
-  | "Ambient High-Bay"
-  | "Water & Juice Rack"
-  | "Quarantine Zone";
-
 export interface InventoryBatch {
   id: string;
   productId: string;
   batchNumber: string;
   expiryDate: string;
   receivedDate: string;
-  warehouseZone: WarehouseZone;
+  quarantined: boolean;
   onHandBottles: number;
   reservedBottles: number;
   damagedBottles: number;
@@ -210,7 +204,6 @@ export interface SalesOrder {
   paymentType: "Cash" | "Credit";
   status: SalesOrderStatus;
   warehouseName?: string;
-  warehouseZone?: string | null;
   salesRepId?: string | null;
   salesRepName?: string | null;
   orderDiscountType?: "percent" | "amount" | null;

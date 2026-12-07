@@ -132,7 +132,6 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
     await agent
       .post(`/api/purchases/orders/${poId}/receive`)
       .send({
-        warehouseZone: 'Chilled Beverage Bay',
         items: [
           {
             productId,
@@ -342,8 +341,8 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
     // Stock after POS walk-in (14) and pickup dispatch (12): 84 - 14 - 12 = 58
     const bootAfterPos = await agent.get('/api/bootstrap').expect(200);
     const mainBatchAfterPos = (
-      bootAfterPos.body.batches as { warehouseZone: string; onHandBottles: number; reservedBottles: number }[]
-    ).find((b) => b.warehouseZone === 'Chilled Beverage Bay');
+      bootAfterPos.body.batches as { onHandBottles: number; reservedBottles: number }[]
+    ).find(() => true);
     expect(mainBatchAfterPos?.onHandBottles).toBe(58);
     expect(mainBatchAfterPos?.reservedBottles).toBe(0);
 
@@ -360,7 +359,6 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
     await agent
       .post(`/api/purchases/orders/${po2Res.body.id as string}/receive`)
       .send({
-        warehouseZone: 'Chilled Beverage Bay',
         items: [
           {
             productId,
@@ -474,11 +472,10 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
     expect(partialOrderState?.status).toBe('Partially Delivered');
     const chillBatchAfterPartial = (
       bootAfterPartial.body.batches as {
-        warehouseZone: string;
         onHandBottles: number;
         reservedBottles: number;
       }[]
-    ).find((b) => b.warehouseZone === 'Chilled Beverage Bay');
+    ).find(() => true);
     // 58 - 12 delivered = 46 on hand, and remaining 12 reserved was released -> 0 reserved!
     expect(chillBatchAfterPartial?.onHandBottles).toBe(46);
     expect(chillBatchAfterPartial?.reservedBottles).toBe(0);
@@ -521,7 +518,6 @@ describe('Beverage Distribution End-to-End Workflow (e2e)', () => {
     await agent
       .post(`/api/purchases/orders/${po3Res.body.id as string}/receive`)
       .send({
-        warehouseZone: 'Chilled Beverage Bay',
         paymentStatus: 'Paid',
         paymentMethod: 'Cash',
         paymentReference: 'GRN-CASH-1',

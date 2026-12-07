@@ -5,8 +5,8 @@ import { Handshake, Mail, MapPin, Phone } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
 export const SAMSONS_AGENCY_INFO = {
-  brandTitle: "SAMSONS",
-  brandSubtitle: "DISTRIBUTING AGENCY",
+  brandTitle: "SAMSON DISTRIBUTING AGENCY",
+  brandWatermark: ["SAMSON", "DISTRIBUTING AGENCY"] as const,
   tagline: "DELIVERING REFRESHMENT. BUILDING TRUST.",
   address: "45 1/2 Mile post , Padiyathalawa Road, Mahiyanganaya",
   phone: "TP 0552258658 / 0776746495",
@@ -104,10 +104,10 @@ export function SamsonsInvoiceDocument({
     (data.amountDue > 0 || !data.paymentMethod);
 
   return (
-    <div className="relative overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-900 shadow-xs print:rounded-none print:border-0 print:shadow-none">
-      {/* Top Navy & Gold Header */}
+    <div className="invoice-sheet relative overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-900 shadow-xs print:rounded-none print:border-0 print:shadow-none">
+      {/* Header: centred agency name, centred contact line, then document meta */}
       <div className="relative overflow-hidden bg-[#132f55] px-6 py-5 text-white">
-        {/* Decorative diagonal gold & navy stripes matching Samsons brand template */}
+        {/* Decorative diagonal gold stripes (screen only) */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 right-0 w-2/3 opacity-25"
@@ -117,28 +117,38 @@ export function SamsonsInvoiceDocument({
           }}
         />
 
-        <div className="relative z-10 flex flex-wrap items-start justify-between gap-4">
-          <div className="flex items-stretch gap-3.5">
-            <div className="w-1 shrink-0 rounded-full bg-[#c5a059]" />
-            <div>
-              <p className="text-2xl sm:text-3xl font-extrabold tracking-wide leading-none text-white">
-                {SAMSONS_AGENCY_INFO.brandTitle}
-              </p>
-              <p className="mt-1.5 text-xs font-bold tracking-[0.16em] text-slate-100">
-                {SAMSONS_AGENCY_INFO.brandSubtitle}
-              </p>
-              <p className="mt-1 text-[9px] font-medium tracking-[0.18em] text-slate-300">
-                {SAMSONS_AGENCY_INFO.tagline}
-              </p>
-            </div>
+        <div className="relative z-10 text-center">
+          <p className="text-2xl sm:text-3xl font-extrabold tracking-[0.12em] leading-tight text-white">
+            {SAMSONS_AGENCY_INFO.brandTitle}
+          </p>
+          <div className="mx-auto mt-2 h-0.5 w-24 rounded-full bg-[#c5a059]" />
+          <p className="mt-2 text-[10px] font-medium tracking-[0.2em] text-slate-300">
+            {SAMSONS_AGENCY_INFO.tagline}
+          </p>
+          <div className="mt-3 flex flex-wrap items-center justify-center gap-x-5 gap-y-1 text-[11px] text-slate-200">
+            <span className="inline-flex items-center gap-1.5">
+              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#c5a059]" />
+              {SAMSONS_AGENCY_INFO.address}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Phone className="h-3.5 w-3.5 shrink-0 text-[#c5a059]" />
+              {SAMSONS_AGENCY_INFO.phone}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Mail className="h-3.5 w-3.5 shrink-0 text-[#c5a059]" />
+              {SAMSONS_AGENCY_INFO.email}
+            </span>
           </div>
+        </div>
 
-          <div className="text-right">
-            <p className="text-2xl sm:text-3xl font-extrabold tracking-wider text-white">
+        <div className="relative z-10 mt-4 grid grid-cols-1 items-end gap-3 border-t border-white/20 pt-3 sm:grid-cols-2">
+          <div className="text-left">
+            <p className="text-xl sm:text-2xl font-extrabold tracking-wider text-white">
               {data.documentTitle ?? "INVOICE"}
             </p>
             <p className="mt-0.5 text-xs font-medium text-slate-200">
-              Ref No. <span className="font-mono font-semibold">{data.refNumber}</span>
+              Ref No.{" "}
+              <span className="font-mono font-semibold">{data.refNumber}</span>
             </p>
             {data.orderNumber && (
               <p className="text-[11px] text-slate-300">
@@ -146,41 +156,24 @@ export function SamsonsInvoiceDocument({
               </p>
             )}
           </div>
-        </div>
 
-        <div className="relative z-10 mt-4 flex flex-wrap items-end justify-between gap-4 border-t border-white/15 pt-3 text-[11px] text-slate-200">
-          <div className="space-y-1">
-            <p className="flex items-center gap-1.5">
-              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#c5a059]" />
-              <span>{SAMSONS_AGENCY_INFO.address}</span>
-            </p>
-            <p className="flex items-center gap-1.5">
-              <Phone className="h-3.5 w-3.5 shrink-0 text-[#c5a059]" />
-              <span>{SAMSONS_AGENCY_INFO.phone}</span>
-            </p>
-            <p className="flex items-center gap-1.5">
-              <Mail className="h-3.5 w-3.5 shrink-0 text-[#c5a059]" />
-              <span>{SAMSONS_AGENCY_INFO.email}</span>
-            </p>
-          </div>
-
-          <div className="grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5 text-right tabular-nums">
-            <span className="text-slate-300 text-left">Invoice Date :</span>
-            <span className="font-medium text-white">
+          <div className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-0.5 text-[11px] tabular-nums sm:justify-self-end sm:text-right">
+            <span className="text-left text-slate-300">Invoice Date :</span>
+            <span className="text-right font-medium text-white">
               {formatDate(data.issueDate)}
             </span>
             {data.dueDate && (
               <>
-                <span className="text-slate-300 text-left">Due Date :</span>
-                <span className="font-medium text-white">
+                <span className="text-left text-slate-300">Due Date :</span>
+                <span className="text-right font-medium text-white">
                   {formatDate(data.dueDate)}
                 </span>
               </>
             )}
             {data.statusLabel && (
               <>
-                <span className="text-slate-300 text-left">Status :</span>
-                <span className="font-semibold text-[#e6c785]">
+                <span className="text-left text-slate-300">Status :</span>
+                <span className="text-right font-semibold text-[#e6c785]">
                   {data.statusLabel}
                 </span>
               </>
@@ -198,11 +191,11 @@ export function SamsonsInvoiceDocument({
         >
           <div className="-rotate-12 flex flex-col items-center text-center">
             <p className="text-6xl sm:text-7xl font-black tracking-[0.24em] text-[#132f55]/[0.075] leading-none">
-              {SAMSONS_AGENCY_INFO.brandTitle}
+              {SAMSONS_AGENCY_INFO.brandWatermark[0]}
             </p>
             <div className="my-2.5 h-0.5 w-48 bg-[#c5a059]/25" />
             <p className="text-xs sm:text-sm font-extrabold tracking-[0.38em] text-[#132f55]/[0.08]">
-              {SAMSONS_AGENCY_INFO.brandSubtitle}
+              {SAMSONS_AGENCY_INFO.brandWatermark[1]}
             </p>
             <p className="mt-1 text-[9px] font-semibold tracking-[0.28em] text-[#132f55]/[0.065]">
               {SAMSONS_AGENCY_INFO.tagline}

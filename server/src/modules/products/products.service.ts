@@ -36,7 +36,6 @@ export interface SaveProductDto {
   active: boolean;
   customerPrices?: Record<string, number>;
   openingCases?: number;
-  openingZone?: string;
   openingExpiryDate?: string;
   openingBatchNumber?: string;
 }
@@ -235,16 +234,12 @@ export class ProductsService {
             dto.openingExpiryDate?.trim() || addDaysIso(receivedDate, 180);
           const batchNumber =
             dto.openingBatchNumber?.trim() || `INIT-${resolvedSku}`;
-          const warehouseZone =
-            dto.openingZone?.trim() || 'Ambient High-Bay';
-
           const batch = await tx.inventoryBatch.create({
             data: {
               productId: product.id,
               batchNumber,
               expiryDate,
               receivedDate,
-              warehouseZone,
               onHandBottles: openingBottles,
               reservedBottles: 0,
               damagedBottles: 0,

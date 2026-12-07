@@ -35,7 +35,6 @@ const createOrderSchema = z.object({
   deliveryDate: z.string().min(1),
   paymentType: z.enum(['Cash', 'Credit']),
   warehouseName: z.string().trim().optional(),
-  warehouseZone: z.string().trim().optional(),
   salesRepId: z.string().trim().optional(),
   salesRepName: z.string().trim().optional(),
   orderDiscountType: z.enum(['percent', 'amount']).nullable().optional(),

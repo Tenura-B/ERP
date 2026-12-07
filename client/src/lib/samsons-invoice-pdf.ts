@@ -150,7 +150,7 @@ export async function downloadSamsonsInvoicePdf(
   ctx.fillRect(0, 0, W, H);
 
   // Top Navy Header Banner
-  const headerH = 310;
+  const headerH = 322;
   ctx.fillStyle = "#132f55";
   ctx.fillRect(0, 0, W, headerH);
 
@@ -169,58 +169,56 @@ export async function downloadSamsonsInvoicePdf(
   }
   ctx.restore();
 
-  // Left Gold Accent Bar & Brand Title (clean typographic header without logo)
+  // Centred agency name, gold rule, tagline and one contact line
   const padX = 72;
-  ctx.fillStyle = "#c5a059";
-  ctx.fillRect(padX, 52, 6, 98);
-
-  ctx.textAlign = "left";
-  ctx.fillStyle = "#ffffff";
-  ctx.font = "800 50px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(SAMSONS_AGENCY_INFO.brandTitle, padX + 24, 96);
-  ctx.font = "700 21px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillStyle = "#e2e8f0";
-  ctx.fillText(SAMSONS_AGENCY_INFO.brandSubtitle, padX + 24, 126);
-  ctx.font = "500 13px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillStyle = "#cbd5e1";
-  ctx.fillText(SAMSONS_AGENCY_INFO.tagline, padX + 24, 150);
-
-  // Right Title & Reference
-  ctx.textAlign = "right";
+  const cx = W / 2;
+  ctx.textAlign = "center";
   ctx.fillStyle = "#ffffff";
   ctx.font = "800 46px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(data.documentTitle ?? "INVOICE", W - padX, 96);
-  ctx.font = "600 19px system-ui, -apple-system, Segoe UI, sans-serif";
+  ctx.fillText(SAMSONS_AGENCY_INFO.brandTitle, cx, 88);
+  ctx.fillStyle = "#c5a059";
+  ctx.fillRect(cx - 60, 104, 120, 4);
+  ctx.font = "500 13px system-ui, -apple-system, Segoe UI, sans-serif";
+  ctx.fillStyle = "#cbd5e1";
+  ctx.fillText(SAMSONS_AGENCY_INFO.tagline, cx, 134);
+  ctx.font = "500 15px system-ui, -apple-system, Segoe UI, sans-serif";
   ctx.fillStyle = "#e2e8f0";
-  ctx.fillText(`Ref No. ${data.refNumber}`, W - padX, 130);
+  ctx.fillText(
+    `${SAMSONS_AGENCY_INFO.address}   |   ${SAMSONS_AGENCY_INFO.phone}   |   ${SAMSONS_AGENCY_INFO.email}`,
+    cx,
+    170
+  );
+
+  // Header separator
+  ctx.fillStyle = "rgba(255,255,255,0.2)";
+  ctx.fillRect(padX, 196, W - padX * 2, 1.5);
+
+  // Document title & reference (left)
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ffffff";
+  ctx.font = "800 40px system-ui, -apple-system, Segoe UI, sans-serif";
+  ctx.fillText(data.documentTitle ?? "INVOICE", padX, 246);
+  ctx.font = "600 18px system-ui, -apple-system, Segoe UI, sans-serif";
+  ctx.fillStyle = "#e2e8f0";
+  ctx.fillText(`Ref No. ${data.refNumber}`, padX, 276);
   if (data.orderNumber) {
     ctx.font = "500 16px system-ui, -apple-system, Segoe UI, sans-serif";
     ctx.fillStyle = "#cbd5e1";
-    ctx.fillText(`Order: ${data.orderNumber}`, W - padX, 154);
+    ctx.fillText(`Order: ${data.orderNumber}`, padX, 300);
   }
 
-  // Subtle header separator
-  ctx.fillStyle = "rgba(255,255,255,0.16)";
-  ctx.fillRect(padX, 184, W - padX * 2, 1.5);
-
-  // Agency Contact Details (left)
-  ctx.textAlign = "left";
+  // Dates & status (right)
+  ctx.textAlign = "right";
   ctx.fillStyle = "#e2e8f0";
   ctx.font = "500 16px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(SAMSONS_AGENCY_INFO.address, padX, 220);
-  ctx.fillText(SAMSONS_AGENCY_INFO.phone, padX, 248);
-  ctx.fillText(SAMSONS_AGENCY_INFO.email, padX, 276);
-
-  // Dates (right)
-  ctx.textAlign = "right";
-  ctx.fillText(`Invoice Date : ${formatDate(data.issueDate)}`, W - padX, 220);
+  ctx.fillText(`Invoice Date : ${formatDate(data.issueDate)}`, W - padX, 240);
   if (data.dueDate) {
-    ctx.fillText(`Due Date : ${formatDate(data.dueDate)}`, W - padX, 248);
+    ctx.fillText(`Due Date : ${formatDate(data.dueDate)}`, W - padX, 268);
   }
   if (data.statusLabel) {
     ctx.fillStyle = "#e6c785";
     ctx.font = "700 16px system-ui, -apple-system, Segoe UI, sans-serif";
-    ctx.fillText(`Status : ${data.statusLabel}`, W - padX, 276);
+    ctx.fillText(`Status : ${data.statusLabel}`, W - padX, 296);
   }
 
   // Premium Typographic Watermark on White Body
@@ -230,12 +228,12 @@ export async function downloadSamsonsInvoicePdf(
   ctx.textAlign = "center";
   ctx.fillStyle = "rgba(19, 47, 85, 0.075)";
   ctx.font = "900 124px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(SAMSONS_AGENCY_INFO.brandTitle, 0, -10);
+  ctx.fillText(SAMSONS_AGENCY_INFO.brandWatermark[0], 0, -10);
   ctx.fillStyle = "rgba(197, 160, 89, 0.22)";
   ctx.fillRect(-190, 14, 380, 3);
   ctx.fillStyle = "rgba(19, 47, 85, 0.08)";
   ctx.font = "800 26px system-ui, -apple-system, Segoe UI, sans-serif";
-  ctx.fillText(SAMSONS_AGENCY_INFO.brandSubtitle, 0, 52);
+  ctx.fillText(SAMSONS_AGENCY_INFO.brandWatermark[1], 0, 52);
   ctx.fillStyle = "rgba(19, 47, 85, 0.06)";
   ctx.font = "600 15px system-ui, -apple-system, Segoe UI, sans-serif";
   ctx.fillText(SAMSONS_AGENCY_INFO.tagline, 0, 80);

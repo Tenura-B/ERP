@@ -197,7 +197,7 @@ interface LockedBatchRow {
   id: string;
   onHandBottles: number;
   reservedBottles: number;
-  warehouseZone: string;
+  quarantined: number | boolean;
   expiryDate: string;
   receivedDate: string;
 }
@@ -214,13 +214,12 @@ export async function allocateFefoBatches(
     strict?: boolean;
     useFefo?: boolean;
     excludeQuarantine?: boolean;
-    warehouseZone?: string | null;
   },
 ): Promise<BatchAllocation[]> {
   if (bottles <= 0) return [];
 
   const lockedBatches = await tx.$queryRaw<LockedBatchRow[]>`
-    SELECT id, onHandBottles, reservedBottles, warehouseZone, expiryDate, receivedDate
+    SELECT id, onHandBottles, reservedBottles, quarantined, expiryDate, receivedDate
     FROM \`InventoryBatch\`
     WHERE productId = ${productId}
     ORDER BY expiryDate ASC, receivedDate ASC
@@ -230,17 +229,10 @@ export async function allocateFefoBatches(
   const useFefo = options?.useFefo ?? true;
   const excludeQuarantine = options?.excludeQuarantine ?? mode !== 'release';
   const strict = options?.strict ?? true;
-  const targetZone =
-    options?.warehouseZone && options.warehouseZone !== 'All'
-      ? options.warehouseZone
-      : null;
 
   const eligible = lockedBatches
     .filter((b) => {
-      if (excludeQuarantine && b.warehouseZone === 'Quarantine Zone') {
-        return false;
-      }
-      if (targetZone && mode !== 'release' && b.warehouseZone !== targetZone) {
+      if (excludeQuarantine && Boolean(Number(b.quarantined))) {
         return false;
       }
       return mode === 'release' ? b.reservedBottles > 0 : b.onHandBottles > 0;

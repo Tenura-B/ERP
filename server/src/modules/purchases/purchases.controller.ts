@@ -35,7 +35,6 @@ const poSchema = z.object({
 });
 
 const receiveSchema = z.object({
-  warehouseZone: z.string().min(1),
   paymentStatus: z.enum(['Unpaid', 'Paid']).optional(),
   paymentMethod: z.enum(['Cash', 'Bank Transfer', 'Cheque']).optional(),
   paymentReference: z.string().trim().optional(),

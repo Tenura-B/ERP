@@ -17,7 +17,6 @@ import { CustomersModule } from './modules/customers/customers.module.js';
 import { OrdersModule } from './modules/orders/orders.module.js';
 import { InvoicesModule } from './modules/invoices/invoices.module.js';
 import { PaymentsModule } from './modules/payments/payments.module.js';
-import { DeliveriesModule } from './modules/deliveries/deliveries.module.js';
 import { VehiclesModule } from './modules/vehicles/vehicles.module.js';
 import { ReturnsModule } from './modules/returns/returns.module.js';
 import { ExpensesModule } from './modules/expenses/expenses.module.js';
@@ -43,7 +42,6 @@ import { RouteTripsModule } from './modules/route-trips/route-trips.module.js';
     OrdersModule,
     InvoicesModule,
     PaymentsModule,
-    DeliveriesModule,
     VehiclesModule,
     ReturnsModule,
     ExpensesModule,

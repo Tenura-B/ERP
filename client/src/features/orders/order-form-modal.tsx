@@ -110,9 +110,6 @@ function OrderFormContent({
   const [warehouseName, setWarehouseName] = React.useState(
     editingOrder?.warehouseName ?? state.settings.warehouseName
   );
-  const [warehouseZone, setWarehouseZone] = React.useState(
-    editingOrder?.warehouseZone ?? ""
-  );
   const [salesRepId, setSalesRepId] = React.useState(
     editingOrder?.salesRepId ?? activeUser.id ?? ""
   );
@@ -222,43 +219,25 @@ function OrderFormContent({
     [state.products]
   );
 
-  const getZoneStockInfo = React.useCallback(
+  const getProductStockInfo = React.useCallback(
     (productId: string) => {
-      if (!warehouseZone) {
-        const s = getProductStock(productId);
-        return {
-          availableBottles: s.availableBottles,
-          earliestExpiry: s.earliestExpiry,
-          nextBatchNumber:
-            state.batches
-              .filter(
-                (b) =>
-                  b.productId === productId &&
-                  b.warehouseZone !== "Quarantine Zone" &&
-                  b.onHandBottles - b.reservedBottles > 0
-              )
-              .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0]
-              ?.batchNumber ?? null,
-        };
-      }
-      const zoneBatches = state.batches
-        .filter(
-          (b) =>
-            b.productId === productId &&
-            b.warehouseZone === warehouseZone &&
-            b.onHandBottles - b.reservedBottles > 0
-        )
-        .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate));
+      const s = getProductStock(productId);
       return {
-        availableBottles: zoneBatches.reduce(
-          (s, b) => s + Math.max(0, b.onHandBottles - b.reservedBottles),
-          0
-        ),
-        earliestExpiry: zoneBatches[0]?.expiryDate ?? null,
-        nextBatchNumber: zoneBatches[0]?.batchNumber ?? null,
+        availableBottles: s.availableBottles,
+        earliestExpiry: s.earliestExpiry,
+        nextBatchNumber:
+          state.batches
+            .filter(
+              (b) =>
+                b.productId === productId &&
+                !b.quarantined &&
+                b.onHandBottles - b.reservedBottles > 0
+            )
+            .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate))[0]
+            ?.batchNumber ?? null,
       };
     },
-    [getProductStock, state.batches, warehouseZone]
+    [getProductStock, state.batches]
   );
 
   const handleCustomerChange = (cid: string) => {
@@ -444,7 +423,6 @@ function OrderFormContent({
         deliveryDate,
         paymentType,
         warehouseName: warehouseName.trim() || state.settings.warehouseName,
-        warehouseZone: warehouseZone || undefined,
         salesRepId: rep?.id || activeUser.id,
         salesRepName: rep?.name || activeUser.name,
         orderDiscountType: rawOrderDisc > 0 ? orderDiscountType : null,
@@ -764,20 +742,6 @@ function OrderFormContent({
             />
           </div>
           <div>
-            <Label>Stock Zone (FEFO)</Label>
-            <Select
-              value={warehouseZone}
-              onChange={(e) => setWarehouseZone(e.target.value)}
-            >
-              <option value="">All Warehouse Zones (FEFO)</option>
-              <option value="Chilled Beverage Bay">
-                Chilled Beverage Bay
-              </option>
-              <option value="Ambient High-Bay">Ambient High-Bay</option>
-              <option value="Water & Juice Rack">Water &amp; Juice Rack</option>
-            </Select>
-          </div>
-          <div>
             <Label>Sales Representative</Label>
             <Select
               value={salesRepId}
@@ -857,7 +821,7 @@ function OrderFormContent({
           {quickFilteredProducts.length > 0 && (
             <div className="absolute left-0 right-0 z-20 mt-1 rounded-lg border border-slate-200 bg-white shadow-lg divide-y divide-slate-100">
               {quickFilteredProducts.map((p) => {
-                const z = getZoneStockInfo(p.id);
+                const z = getProductStockInfo(p.id);
                 return (
                   <button
                     key={p.id}
@@ -899,7 +863,7 @@ function OrderFormContent({
 
           {lines.map((line, idx) => {
             const prod = state.products.find((p) => p.id === line.productId);
-            const stockInfo = prod ? getZoneStockInfo(prod.id) : null;
+            const stockInfo = prod ? getProductStockInfo(prod.id) : null;
             const factor = prod
               ? getPackagingBottlesPerUnit(prod, line.unit)
               : 1;

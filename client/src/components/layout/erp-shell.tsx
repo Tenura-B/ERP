@@ -20,7 +20,6 @@ import {
   Loader2,
   LogOut,
   Menu,
-  Navigation,
   MapPinned,
   Package,
   Receipt,
@@ -90,7 +89,6 @@ const NAV_GROUPS: NavGroup[] = [
     id: "logistics-fleet",
     label: "Logistics & Fleet",
     items: [
-      { label: "Deliveries", href: "/deliveries", permission: "deliveries:read", icon: Navigation },
       { label: "Vehicles & Drivers", href: "/vehicles", permission: "vehicles:read", icon: Truck },
       { label: "Van Stock", href: "/trips", permission: "trips:read", icon: MapPinned },
     ],
@@ -290,24 +288,16 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
     const pendingReturns = state.returns.filter(
       (r) => r.resolution === "Pending Review"
     ).length;
-    const activeDeliveries = state.deliveries.filter(
-      (d) =>
-        d.status === "Pending Dispatch" ||
-        d.status === "Loading" ||
-        d.status === "In Transit"
-    ).length;
 
     return {
       "/orders": openOrders,
       "/returns": pendingReturns,
-      "/deliveries": activeDeliveries,
       "/vehicles": state.vehicles.length,
     } as Record<string, number>;
   }, [
     authStatus,
     state.orders,
     state.returns,
-    state.deliveries,
     state.vehicles.length,
   ]);
 

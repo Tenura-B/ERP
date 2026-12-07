@@ -304,7 +304,9 @@ export function InventoryView() {
           <p className="font-mono font-semibold text-slate-900">
             {b.batchNumber}
           </p>
-          <p className="text-[11px] text-slate-500">{b.warehouseZone}</p>
+          {b.quarantined && (
+            <p className="text-[11px] font-semibold text-rose-600">Quarantined</p>
+          )}
         </div>
       ),
     },

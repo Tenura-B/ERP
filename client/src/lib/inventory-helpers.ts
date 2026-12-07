@@ -74,14 +74,6 @@ export function splitCasesAndBottles(
   };
 }
 
-export const DEFAULT_PRODUCT_CATEGORIES: readonly string[] = [
-  "Carbonated Soft Drinks",
-  "Ginger & Craft Sodas",
-  "Bottled Water",
-  "Fruit Juices & Nectars",
-  "Energy & Sports Drinks",
-];
-
 const CUSTOM_CATEGORIES_KEY = "drinkflow_custom_categories";
 
 export function loadCustomCategories(): string[] {
@@ -125,7 +117,6 @@ export function getDistinctCategories(
 ): string[] {
   const seen = new Map<string, string>();
   for (const cat of [
-    ...DEFAULT_PRODUCT_CATEGORIES,
     ...customCategories,
     ...products.map((p) => p.category),
   ]) {

@@ -2,13 +2,15 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Fuel, PackagePlus, Truck, Undo2 } from "lucide-react";
+import { Fuel, PackageMinus, PackagePlus, Truck, Undo2, Wallet } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import type { RouteTrip, Vehicle } from "@/types/erp";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
+import { KpiCard } from "@/components/ui/kpi-card";
+import { useLocalTodayIso } from "@/lib/use-local-today";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate } from "@/lib/utils";
 import { OPEN_TRIP_STATUSES, vanAvailableBottles } from "@/lib/van-sales-helpers";
@@ -28,6 +30,15 @@ export function TripsView() {
     trips.filter((t) => OPEN_TRIP_STATUSES.includes(t.status)).map((t) => [t.vehicleId, t])
   );
   const productById = new Map(state.products.map((p) => [p.id, p]));
+  const todayStr = useLocalTodayIso();
+  const openTrips = trips.filter((t) => OPEN_TRIP_STATUSES.includes(t.status));
+  const todayTrips = trips.filter(
+    (t) => t.tripDate === todayStr && t.status !== "Cancelled"
+  );
+  const todaySales = todayTrips.reduce((s, t) => s + t.summary.netSales, 0);
+  const todayBills = todayTrips.reduce((s, t) => s + t.summary.salesCount, 0);
+  const cashExpected = openTrips.reduce((s, t) => s + t.summary.expectedCash, 0);
+  const todayStockLoss = todayTrips.reduce((s, t) => s + t.summary.stockLoss, 0);
   const history = trips.filter((t) => !OPEN_TRIP_STATUSES.includes(t.status));
 
   const columns: ColumnDef<RouteTrip>[] = [
@@ -56,6 +67,38 @@ export function TripsView() {
           </Link>
         }
       />
+
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-4">
+        <KpiCard
+          title="Lorries On The Road"
+          value={String(openTrips.length)}
+          sublabel={`${state.vehicles.length} vehicles in fleet`}
+          icon={Truck}
+          tone="navy"
+        />
+        <KpiCard
+          title="Van Sales Today"
+          value={formatCurrency(todaySales)}
+          sublabel={`${todayBills} ${todayBills === 1 ? "bill" : "bills"} across ${todayTrips.length} ${todayTrips.length === 1 ? "trip" : "trips"}`}
+          icon={PackageMinus}
+          tone="emerald"
+        />
+        <KpiCard
+          title="Cash To Hand In"
+          value={formatCurrency(cashExpected)}
+          sublabel="Expected from lorries still out"
+          icon={Wallet}
+          tone="amber"
+        />
+        <KpiCard
+          title="Stock Loss Today"
+          value={formatCurrency(todayStockLoss)}
+          sublabel="Shortages & damaged, at cost"
+          sublabelTone={todayStockLoss > 0 ? "negative" : "neutral"}
+          icon={Undo2}
+          tone="rose"
+        />
+      </div>
 
       {state.vehicles.length === 0 ? (
         <Card>

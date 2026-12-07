@@ -270,7 +270,7 @@ export function InventoryDetailDrawer({
                         />
                       </div>
                       <p className="text-[11px] text-slate-500">
-                        {b.warehouseZone} · Exp {formatDate(b.expiryDate)}
+                        {b.quarantined ? "Quarantined · " : ""}Exp {formatDate(b.expiryDate)}
                       </p>
                     </div>
 

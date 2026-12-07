@@ -125,7 +125,6 @@ describe('Sales & Order Management Enterprise Lifecycle (e2e)', () => {
         brandColor: '#10b981',
         active: true,
         openingCases: 5,
-        openingZone: 'Chilled Beverage Bay',
         openingExpiryDate: '2027-12-31',
       })
       .expect(201);
@@ -171,7 +170,6 @@ describe('Sales & Order Management Enterprise Lifecycle (e2e)', () => {
         customerId,
         deliveryDate: '2026-12-10',
         paymentType: 'Credit',
-        warehouseZone: 'Chilled Beverage Bay',
         deliveryCharge: 250,
         advancePaymentAmount: 500,
         idempotencyKey: 'ent-idem-order-1',

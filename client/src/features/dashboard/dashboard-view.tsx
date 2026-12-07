@@ -59,6 +59,8 @@ export function DashboardView() {
   const [period, setPeriod] = React.useState<PeriodPreset>("month");
   const [customFrom, setCustomFrom] = React.useState("");
   const [customTo, setCustomTo] = React.useState("");
+  const periodLabel =
+    PERIOD_OPTIONS.find((o) => o.value === period)?.label ?? "";
   const range = React.useMemo(
     () => resolvePeriod(period, todayStr, { from: customFrom || undefined, to: customTo || undefined }),
     [period, todayStr, customFrom, customTo]
@@ -515,9 +517,16 @@ export function DashboardView() {
       {/* KPI cards: profit, sales pace, work queue, receivables */}
       <div className="grid grid-cols-[repeat(auto-fit,minmax(15rem,1fr))] gap-4">
         <KpiCard
-          title="Net Profit"
+          title={`Total Sales · ${periodLabel}`}
+          value={formatCurrency(metrics.monthlyRevenue)}
+          sublabel={`${formatNumber(metrics.monthlyOrdersCount)} ${metrics.monthlyOrdersCount === 1 ? "order" : "orders"} in period`}
+          icon={DollarSign}
+          tone="blue"
+        />
+        <KpiCard
+          title={`Net Profit · ${periodLabel}`}
           value={formatCurrency(metrics.monthNetProfit)}
-          sublabel={`Gross ${formatCurrency(metrics.monthGrossProfit)}`}
+          sublabel={`Gross profit ${formatCurrency(metrics.monthGrossProfit)}`}
           sublabelTone={metrics.monthNetProfit < 0 ? "negative" : "positive"}
           icon={metrics.monthNetProfit < 0 ? TrendingDown : TrendingUp}
           tone={metrics.monthNetProfit < 0 ? "rose" : "emerald"}
@@ -528,13 +537,6 @@ export function DashboardView() {
           sublabel={`${formatNumber(metrics.todaysOrdersCount)} ${metrics.todaysOrdersCount === 1 ? "order" : "orders"} · Van ${formatCurrency(metrics.vanSalesToday)}`}
           icon={Wallet}
           tone="navy"
-        />
-        <KpiCard
-          title="Sales"
-          value={formatCurrency(metrics.monthlyRevenue)}
-          sublabel={`${formatNumber(metrics.monthlyOrdersCount)} ${metrics.monthlyOrdersCount === 1 ? "order" : "orders"} in period`}
-          icon={DollarSign}
-          tone="blue"
         />
         <KpiCard
           title="Orders Needing Action"

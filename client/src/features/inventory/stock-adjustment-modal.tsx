@@ -4,16 +4,14 @@ import * as React from "react";
 import {
   AlertCircle,
   AlertTriangle,
-  ArrowDownRight,
   ArrowUpDown,
-  ArrowUpRight,
   Boxes,
   CalendarX,
   ClipboardCheck,
   Loader2,
   PackagePlus,
 } from "lucide-react";
-import type { InventoryBatch, Product, WarehouseZone } from "@/types/erp";
+import type { InventoryBatch, Product } from "@/types/erp";
 import type { ActionResult, ProductStockSummary } from "@/store/erp-store";
 import { splitCasesAndBottles } from "@/lib/inventory-helpers";
 import { Modal } from "@/components/ui/modal";
@@ -27,13 +25,6 @@ type AdjustType =
   | "DAMAGED_WRITEOFF"
   | "EXPIRED_WRITEOFF";
 
-const ZONES: WarehouseZone[] = [
-  "Chilled Beverage Bay",
-  "Ambient High-Bay",
-  "Water & Juice Rack",
-  "Quarantine Zone",
-];
-
 const ACTION_OPTIONS: {
   id: AdjustType;
   label: string;
@@ -43,33 +34,35 @@ const ACTION_OPTIONS: {
 }[] = [
   {
     id: "ADJUSTMENT",
-    label: "Cycle Count",
-    desc: "Fix + / - count variance",
+    label: "Stock Count",
+    desc: "Enter what you counted; system fixes the difference",
     icon: ClipboardCheck,
     toneClass: "text-[#163b6b]",
   },
   {
     id: "PURCHASE_RECEIPT",
-    label: "Direct Receipt",
-    desc: "Load stock without PO",
+    label: "Receive Stock",
+    desc: "Add stock that arrived without a PO",
     icon: PackagePlus,
     toneClass: "text-emerald-700",
   },
   {
     id: "DAMAGED_WRITEOFF",
-    label: "Damaged Write-Off",
-    desc: "Record broken bottles",
+    label: "Write Off Damaged",
+    desc: "Remove broken or leaking bottles",
     icon: AlertTriangle,
     toneClass: "text-amber-700",
   },
   {
     id: "EXPIRED_WRITEOFF",
-    label: "Expired Write-Off",
+    label: "Write Off Expired",
     desc: "Remove past-expiry stock",
     icon: CalendarX,
     toneClass: "text-rose-700",
   },
 ];
+
+const CYCLE_COUNT_NOTE = "Physical warehouse cycle count variance";
 
 const QUICK_NOTES: Record<AdjustType, string[]> = {
   ADJUSTMENT: [
@@ -102,7 +95,6 @@ interface StockAdjustmentModalProps {
   onSubmit: (input: {
     productId: string;
     batchId?: string;
-    warehouseZone: WarehouseZone;
     type: AdjustType;
     deltaBottles: number;
     batchNumber?: string;
@@ -110,6 +102,230 @@ interface StockAdjustmentModalProps {
     note: string;
   }) => Promise<ActionResult>;
   onPosted: (message: string) => void;
+}
+
+function splitLabel(bottles: number, perCase: number) {
+  const { fullCases, looseBottles } = splitCasesAndBottles(bottles, perCase);
+  return looseBottles > 0
+    ? `${formatNumber(fullCases)} cs ${looseBottles} ea`
+    : `${formatNumber(fullCases)} cs`;
+}
+
+function CountResult({
+  batch,
+  hasQty,
+  counted,
+  delta,
+  overError,
+  bottlesPerCase,
+  productBefore,
+  productAfter,
+}: {
+  batch: InventoryBatch | null;
+  hasQty: boolean;
+  counted: number;
+  delta: number;
+  overError: string | null;
+  bottlesPerCase: number;
+  productBefore: number;
+  productAfter: number;
+}) {
+  if (!batch || !hasQty) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-500">
+        Select a batch and enter the quantity you counted to see the result.
+      </div>
+    );
+  }
+  if (overError) {
+    return (
+      <div className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+        <span>{overError}</span>
+      </div>
+    );
+  }
+  const system = batch.onHandBottles;
+  const tone =
+    delta === 0
+      ? { box: "border-slate-200 bg-slate-50", chip: "bg-slate-200 text-slate-700", text: "text-slate-700" }
+      : delta < 0
+        ? { box: "border-amber-200 bg-amber-50/60", chip: "bg-amber-100 text-amber-800", text: "text-amber-700" }
+        : { box: "border-emerald-200 bg-emerald-50/60", chip: "bg-emerald-100 text-emerald-800", text: "text-emerald-700" };
+  const verdict =
+    delta === 0
+      ? "Matches system"
+      : delta < 0
+        ? `Shortage of ${formatNumber(-delta)} ea`
+        : `Surplus of ${formatNumber(delta)} ea`;
+
+  return (
+    <div className={cn("space-y-3 rounded-xl border px-4 py-3", tone.box)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-slate-800">
+          Count result · Batch <span className="font-mono">{batch.batchNumber}</span>
+        </p>
+        <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", tone.chip)}>
+          {verdict}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-lg border border-slate-200 bg-white text-center">
+        {[
+          { label: "System says", value: system, cls: "text-slate-900" },
+          { label: "You counted", value: counted, cls: "text-slate-900" },
+          { label: "Difference", value: delta, cls: tone.text, signed: true },
+        ].map((c) => (
+          <div key={c.label} className="px-2 py-2.5">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+              {c.label}
+            </p>
+            <p className={cn("mt-0.5 text-base font-bold tabular-nums", c.cls)}>
+              {c.signed && c.value > 0 ? "+" : ""}
+              {formatNumber(c.value)}
+              <span className="ml-0.5 text-[10px] font-medium text-slate-400">ea</span>
+            </p>
+            {!c.signed && (
+              <p className="text-[10px] text-slate-500">
+                {splitLabel(c.value, bottlesPerCase)}
+              </p>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <p className="text-[11px] text-slate-600">
+        {delta === 0
+          ? "Nothing to post: the count equals the system quantity."
+          : `After posting, this batch becomes ${formatNumber(counted)} ea. `}
+        {productBefore !== productAfter && (
+          <>
+            All batches of this product:{" "}
+            <strong>{splitLabel(productBefore, bottlesPerCase)}</strong> →{" "}
+            <strong>{splitLabel(productAfter, bottlesPerCase)}</strong> (
+            {formatNumber(productAfter)} ea).
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
+function MovementResult({
+  actionType,
+  batch,
+  hasQty,
+  delta,
+  overError,
+  bottlesPerCase,
+  productBefore,
+  productAfter,
+  hasProduct,
+}: {
+  actionType: AdjustType;
+  batch: InventoryBatch | null;
+  hasQty: boolean;
+  delta: number;
+  overError: string | null;
+  bottlesPerCase: number;
+  productBefore: number;
+  productAfter: number;
+  hasProduct: boolean;
+}) {
+  const isReceive = actionType === "PURCHASE_RECEIPT";
+  const ready = hasProduct && hasQty && (isReceive || batch);
+  if (!ready) {
+    return (
+      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 px-4 py-3 text-xs text-slate-500">
+        {isReceive
+          ? "Select a product and enter the quantity received to see the result."
+          : "Select a product, batch and quantity to see the result."}
+      </div>
+    );
+  }
+  if (overError) {
+    return (
+      <div className="flex items-start gap-2 rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-800">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+        <span>{overError}</span>
+      </div>
+    );
+  }
+  const now = batch?.onHandBottles ?? 0;
+  const after = now + delta;
+  const abs = Math.abs(delta);
+  const tone = isReceive
+    ? { box: "border-emerald-200 bg-emerald-50/60", chip: "bg-emerald-100 text-emerald-800", text: "text-emerald-700" }
+    : actionType === "DAMAGED_WRITEOFF"
+      ? { box: "border-amber-200 bg-amber-50/60", chip: "bg-amber-100 text-amber-800", text: "text-amber-700" }
+      : { box: "border-rose-200 bg-rose-50/60", chip: "bg-rose-100 text-rose-800", text: "text-rose-700" };
+  const verdict = isReceive
+    ? `Adding ${formatNumber(abs)} ea`
+    : actionType === "DAMAGED_WRITEOFF"
+      ? `Writing off ${formatNumber(abs)} ea as damaged`
+      : `Writing off ${formatNumber(abs)} ea as expired`;
+  const cols = [
+    { label: batch ? "Batch now" : "New batch", value: now, cls: "text-slate-900", split: true },
+    { label: "Change", value: delta, cls: tone.text, signed: true },
+    { label: "Batch after", value: after, cls: "text-slate-900", split: true },
+  ];
+
+  return (
+    <div className={cn("space-y-3 rounded-xl border px-4 py-3", tone.box)}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs font-semibold text-slate-800">
+          Result ·{" "}
+          {batch ? (
+            <>
+              Batch <span className="font-mono">{batch.batchNumber}</span>
+            </>
+          ) : (
+            "A new batch will be created"
+          )}
+        </p>
+        <span className={cn("rounded-full px-2.5 py-0.5 text-[11px] font-semibold", tone.chip)}>
+          {verdict}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 divide-x divide-slate-200 rounded-lg border border-slate-200 bg-white text-center">
+        {cols.map((c) => (
+          <div key={c.label} className="px-2 py-2.5">
+            <p className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+              {c.label}
+            </p>
+            <p className={cn("mt-0.5 text-base font-bold tabular-nums", c.cls)}>
+              {c.signed && c.value > 0 ? "+" : ""}
+              {formatNumber(c.value)}
+              <span className="ml-0.5 text-[10px] font-medium text-slate-400">ea</span>
+            </p>
+            {c.split && (
+              <p className="text-[10px] text-slate-500">
+                {splitLabel(c.value, bottlesPerCase)}
+              </p>
+            )}
+          </div>
+        ))}
+      </div>
+
+      <p className="text-[11px] text-slate-600">
+        All batches of this product:{" "}
+        <strong>{splitLabel(productBefore, bottlesPerCase)}</strong> →{" "}
+        <strong>{splitLabel(productAfter, bottlesPerCase)}</strong> (
+        {formatNumber(productAfter)} ea).
+        {batch && !isReceive && (
+          <>
+            {" "}
+            Unreserved in this batch:{" "}
+            {formatNumber(
+              Math.max(0, batch.onHandBottles - batch.reservedBottles)
+            )}{" "}
+            ea.
+          </>
+        )}
+      </p>
+    </div>
+  );
 }
 
 export function StockAdjustmentModal({
@@ -127,7 +343,7 @@ export function StockAdjustmentModal({
     <Modal
       open={open}
       onClose={onClose}
-      size="xl"
+      size="2xl"
       title="Warehouse Stock Adjustment & Write-Off"
       description="Post audited additions, physical cycle-count corrections, or damaged/expired removals to batches and movement ledger."
     >
@@ -160,14 +376,13 @@ function StockAdjustmentContent({
 }: Omit<StockAdjustmentModalProps, "open">) {
   const [productId, setProductId] = React.useState(initialProductId);
   const [actionType, setActionType] = React.useState<AdjustType>("ADJUSTMENT");
-  const [direction, setDirection] = React.useState<"add" | "deduct">("add");
   const [batchId, setBatchId] = React.useState(initialBatchId);
-  const [zone, setZone] = React.useState<string>("");
   const [unit, setUnit] = React.useState<"Case" | "Bottle">("Case");
   const [qty, setQty] = React.useState("");
   const [batchNumber, setBatchNumber] = React.useState("");
   const [expiryDate, setExpiryDate] = React.useState("");
   const [note, setNote] = React.useState("");
+  const isCycleCount = actionType === "ADJUSTMENT";
   const [error, setError] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
 
@@ -184,27 +399,32 @@ function StockAdjustmentContent({
     [batches, productId]
   );
 
-  const isDeduct =
-    actionType === "DAMAGED_WRITEOFF" ||
-    actionType === "EXPIRED_WRITEOFF" ||
-    (actionType === "ADJUSTMENT" && direction === "deduct");
-
   const selectedBatch = React.useMemo(
     () => productBatches.find((b) => b.id === batchId) ?? null,
     [productBatches, batchId]
   );
 
-  const isCreatingNewBatch = !isDeduct && !batchId;
-
   const qtyNum = Number(qty);
-  const hasValidQty = qty !== "" && Number.isInteger(qtyNum) && qtyNum >= 1;
+  // A stock count may legitimately be 0; every other movement needs >= 1.
+  const hasValidQty =
+    qty !== "" && Number.isInteger(qtyNum) && qtyNum >= (isCycleCount ? 0 : 1);
   const bottlesPerCase = Math.max(1, selectedProduct?.bottlesPerCase ?? 12);
   const absBottles = hasValidQty
     ? unit === "Case"
       ? qtyNum * bottlesPerCase
       : qtyNum
     : 0;
-  const signedDelta = isDeduct ? -absBottles : absBottles;
+  // Stock count: qty is the counted total; the system works out the difference.
+  const signedDelta = isCycleCount
+    ? selectedBatch && hasValidQty
+      ? absBottles - selectedBatch.onHandBottles
+      : 0
+    : actionType === "PURCHASE_RECEIPT"
+      ? absBottles
+      : -absBottles;
+  const isDeduct = signedDelta < 0;
+  const isCreatingNewBatch =
+    actionType === "PURCHASE_RECEIPT" && !batchId;
 
   const productStock = React.useMemo(
     () => (selectedProduct ? getProductStock(selectedProduct.id) : null),
@@ -216,21 +436,16 @@ function StockAdjustmentContent({
     : 0;
 
   const overDeductError =
-    isDeduct && selectedBatch && hasValidQty && absBottles > batchAvailable
-      ? `Cannot deduct ${absBottles} bottles from batch ${selectedBatch.batchNumber}. Only ${batchAvailable} unreserved bottles available (${selectedBatch.reservedBottles} reserved for orders).`
+    isDeduct && selectedBatch && hasValidQty && -signedDelta > batchAvailable
+      ? isCycleCount
+        ? `Cannot count below the ${selectedBatch.reservedBottles} bottles reserved for orders in batch ${selectedBatch.batchNumber}.`
+        : `Cannot deduct ${-signedDelta} bottles from batch ${selectedBatch.batchNumber}. Only ${batchAvailable} unreserved bottles available (${selectedBatch.reservedBottles} reserved for orders).`
       : null;
 
   const handleSelectAction = (nextType: AdjustType) => {
     setError(null);
     setActionType(nextType);
-    if (nextType === "PURCHASE_RECEIPT") {
-      setDirection("add");
-    } else if (
-      nextType === "DAMAGED_WRITEOFF" ||
-      nextType === "EXPIRED_WRITEOFF"
-    ) {
-      setDirection("deduct");
-    }
+    setQty("");
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -242,41 +457,43 @@ function StockAdjustmentContent({
       return;
     }
     if (!hasValidQty) {
-      setError("Please enter a valid whole quantity of at least 1.");
+      setError(
+        isCycleCount
+          ? "Please enter the counted quantity (0 or more)."
+          : "Please enter a valid whole quantity of at least 1."
+      );
       return;
     }
-    if (isDeduct && !batchId) {
+    if (actionType !== "PURCHASE_RECEIPT" && !batchId) {
       setError(
-        "Please select the existing batch to deduct or write off stock from."
+        isCycleCount
+          ? "Please select the batch you counted."
+          : "Please select the existing batch to write off stock from."
       );
+      return;
+    }
+    if (isCycleCount && signedDelta === 0) {
+      setError("The counted quantity matches the system. Nothing to adjust.");
       return;
     }
     if (overDeductError) {
       setError(overDeductError);
       return;
     }
-    if (isCreatingNewBatch && !zone) {
-      setError("Please select a warehouse zone for the new batch.");
-      return;
-    }
-    if (!note.trim()) {
+    if (!isCycleCount && !note.trim()) {
       setError("Please enter an audit note explaining this stock movement.");
       return;
     }
-
-    const effectiveZone = (selectedBatch?.warehouseZone ??
-      zone) as WarehouseZone;
 
     setSubmitting(true);
     const res = await onSubmit({
       productId: selectedProduct.id,
       batchId: batchId || undefined,
-      warehouseZone: effectiveZone,
       type: actionType,
       deltaBottles: signedDelta,
       batchNumber: isCreatingNewBatch ? batchNumber.trim() || undefined : undefined,
       expiryDate: isCreatingNewBatch ? expiryDate || undefined : undefined,
-      note: note.trim(),
+      note: isCycleCount ? note.trim() || CYCLE_COUNT_NOTE : note.trim(),
     });
     setSubmitting(false);
 
@@ -291,11 +508,6 @@ function StockAdjustmentContent({
 
   const beforeTotalBottles = productStock?.onHandBottles ?? 0;
   const afterTotalBottles = beforeTotalBottles + signedDelta;
-  const beforeSplit = splitCasesAndBottles(beforeTotalBottles, bottlesPerCase);
-  const afterSplit = splitCasesAndBottles(
-    Math.max(0, afterTotalBottles),
-    bottlesPerCase
-  );
 
   return (
     <form onSubmit={handleSubmit} className="space-y-5">
@@ -312,7 +524,7 @@ function StockAdjustmentContent({
       {/* Step 1: Operation Type Visual Selector */}
       <div className="space-y-2">
         <Label className="text-xs font-semibold uppercase tracking-wider text-slate-600">
-          1. Movement Type
+          1. What do you want to do?
         </Label>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
           {ACTION_OPTIONS.map((opt) => {
@@ -342,39 +554,6 @@ function StockAdjustmentContent({
           })}
         </div>
 
-        {actionType === "ADJUSTMENT" && (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="text-xs font-medium text-slate-600">
-              Adjustment Direction:
-            </span>
-            <button
-              type="button"
-              onClick={() => setDirection("add")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer",
-                direction === "add"
-                  ? "border-emerald-600 bg-emerald-50 text-emerald-800"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              )}
-            >
-              <ArrowUpRight className="h-3.5 w-3.5" />
-              Add Stock (+ Found)
-            </button>
-            <button
-              type="button"
-              onClick={() => setDirection("deduct")}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition cursor-pointer",
-                direction === "deduct"
-                  ? "border-rose-600 bg-rose-50 text-rose-800"
-                  : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
-              )}
-            >
-              <ArrowDownRight className="h-3.5 w-3.5" />
-              Deduct Stock (- Shortage)
-            </button>
-          </div>
-        )}
       </div>
 
       {/* Step 2: Product & Target Batch */}
@@ -408,13 +587,17 @@ function StockAdjustmentContent({
             </Select>
           </div>
 
-          <div>
+          <div className="sm:col-span-2">
             <Label htmlFor="adj-batch">
-              {isDeduct ? "Deduct From Batch *" : "Target Batch (Optional)"}
+              {isCycleCount
+                ? "Batch Being Counted *"
+                : actionType === "PURCHASE_RECEIPT"
+                  ? "Target Batch (Optional)"
+                  : "Write Off From Batch *"}
             </Label>
             <Select
               id="adj-batch"
-              required={isDeduct}
+              required={actionType !== "PURCHASE_RECEIPT"}
               disabled={!selectedProduct}
               value={batchId}
               onChange={(e) => {
@@ -425,9 +608,11 @@ function StockAdjustmentContent({
               <option value="">
                 {!selectedProduct
                   ? "Select a product first..."
-                  : isDeduct
-                    ? "Select batch to deduct from..."
-                    : "+ Create New Batch"}
+                  : actionType === "PURCHASE_RECEIPT"
+                    ? "+ Create New Batch"
+                    : isCycleCount
+                      ? "Select batch to count..."
+                      : "Select batch to write off from..."}
               </option>
               {productBatches.map((b) => {
                 const avail = Math.max(0, b.onHandBottles - b.reservedBottles);
@@ -435,7 +620,11 @@ function StockAdjustmentContent({
                   <option
                     key={b.id}
                     value={b.id}
-                    disabled={isDeduct && avail <= 0}
+                    disabled={
+                      (actionType === "DAMAGED_WRITEOFF" ||
+                        actionType === "EXPIRED_WRITEOFF") &&
+                      avail <= 0
+                    }
                   >
                     {b.batchNumber} · Exp {b.expiryDate} ·{" "}
                     {b.onHandBottles} ea on hand ({avail} avail)
@@ -443,7 +632,7 @@ function StockAdjustmentContent({
                 );
               })}
             </Select>
-            {isDeduct && selectedProduct && productBatches.length === 0 && (
+            {actionType !== "PURCHASE_RECEIPT" && selectedProduct && productBatches.length === 0 && (
               <p className="mt-1 text-[11px] font-medium text-rose-600">
                 No inventory batches exist for this product to deduct from.
               </p>
@@ -453,11 +642,7 @@ function StockAdjustmentContent({
           {selectedBatch ? (
             <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
               <span className="text-slate-600">
-                Zone:{" "}
-                <strong className="text-slate-900">
-                  {selectedBatch.warehouseZone}
-                </strong>{" "}
-                · Exp{" "}
+                Exp{" "}
                 <span className="font-mono">{selectedBatch.expiryDate}</span>
               </span>
               <span className="font-mono text-slate-700">
@@ -470,23 +655,6 @@ function StockAdjustmentContent({
           ) : (
             isCreatingNewBatch && (
               <>
-                <div>
-                  <Label htmlFor="adj-zone">Warehouse Zone *</Label>
-                  <Select
-                    id="adj-zone"
-                    required
-                    value={zone}
-                    onChange={(e) => setZone(e.target.value)}
-                  >
-                    <option value="">Select warehouse zone...</option>
-                    {ZONES.map((z) => (
-                      <option key={z} value={z}>
-                        {z}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-
                 <div>
                   <Label htmlFor="adj-batch-num">New Batch Number</Label>
                   <Input
@@ -516,7 +684,7 @@ function StockAdjustmentContent({
       <section className="space-y-3.5 rounded-xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
           <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-700">
-            3. Quantity &amp; Audit Justification
+            {isCycleCount ? "3. Quantity" : "3. Quantity & Audit Justification"}
           </h3>
           <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5">
             {(["Case", "Bottle"] as const).map((u) => (
@@ -542,12 +710,13 @@ function StockAdjustmentContent({
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
             <Label htmlFor="adj-qty">
-              Quantity ({unit === "Case" ? "Cases" : "Bottles"}) *
+              {isCycleCount ? "Counted on shelf" : "Quantity"} (
+              {unit === "Case" ? "Cases" : "Bottles"}) *
             </Label>
             <Input
               id="adj-qty"
               type="number"
-              min={1}
+              min={isCycleCount ? 0 : 1}
               step={1}
               required
               value={qty}
@@ -555,57 +724,45 @@ function StockAdjustmentContent({
                 setQty(e.target.value);
                 setError(null);
               }}
-              placeholder={unit === "Case" ? "e.g. 5" : "e.g. 12"}
+              placeholder={
+                isCycleCount
+                  ? "Total you counted"
+                  : unit === "Case"
+                    ? "e.g. 5"
+                    : "e.g. 12"
+              }
             />
           </div>
 
-          <div className="flex flex-col justify-end">
-            <div
-              className={cn(
-                "rounded-lg border px-3 py-2 text-xs",
-                overDeductError
-                  ? "border-rose-300 bg-rose-50 text-rose-800"
-                  : hasValidQty && selectedProduct
-                    ? isDeduct
-                      ? "border-amber-200 bg-amber-50/70 text-amber-900"
-                      : "border-emerald-200 bg-emerald-50/70 text-emerald-900"
-                    : "border-slate-200 bg-slate-50 text-slate-500"
-              )}
-            >
-              {overDeductError ? (
-                <span>{overDeductError}</span>
-              ) : selectedProduct && hasValidQty ? (
-                <div className="space-y-0.5">
-                  <p className="font-semibold">
-                    Impact:{" "}
-                    <span className="tabular-nums">
-                      {signedDelta > 0 ? `+${signedDelta}` : signedDelta} bottles
-                    </span>{" "}
-                    ({qtyNum} {unit}
-                    {qtyNum > 1 ? "s" : ""})
-                  </p>
-                  <p className="text-[11px] opacity-90">
-                    Total Product Stock:{" "}
-                    <strong>
-                      {beforeSplit.fullCases} cs {beforeSplit.looseBottles} ea
-                    </strong>{" "}
-                    →{" "}
-                    <strong>
-                      {afterSplit.fullCases} cs {afterSplit.looseBottles} ea
-                    </strong>{" "}
-                    ({formatNumber(Math.max(0, afterTotalBottles))} ea)
-                  </p>
-                </div>
-              ) : (
-                <span>
-                  Select product and quantity to preview bottle &amp; case stock
-                  impact.
-                </span>
-              )}
-            </div>
-          </div>
         </div>
 
+        {isCycleCount && (
+          <CountResult
+            batch={selectedBatch}
+            hasQty={hasValidQty}
+            counted={absBottles}
+            delta={signedDelta}
+            overError={overDeductError}
+            bottlesPerCase={bottlesPerCase}
+            productBefore={beforeTotalBottles}
+            productAfter={Math.max(0, afterTotalBottles)}
+          />
+        )}
+        {!isCycleCount && (
+          <MovementResult
+            actionType={actionType}
+            batch={selectedBatch}
+            hasQty={hasValidQty}
+            delta={signedDelta}
+            overError={overDeductError}
+            bottlesPerCase={bottlesPerCase}
+            productBefore={beforeTotalBottles}
+            productAfter={Math.max(0, afterTotalBottles)}
+            hasProduct={Boolean(selectedProduct)}
+          />
+        )}
+
+        {!isCycleCount && (
         <div>
           <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
             <Label htmlFor="adj-note" className="mb-0">
@@ -632,6 +789,7 @@ function StockAdjustmentContent({
             placeholder="Describe why stock is being added, adjusted, damaged, or written off..."
           />
         </div>
+        )}
       </section>
 
       <div className="flex items-center justify-end gap-2 pt-1">
@@ -644,7 +802,8 @@ function StockAdjustmentContent({
             submitting ||
             !selectedProduct ||
             Boolean(overDeductError) ||
-            (isDeduct && productBatches.length === 0)
+            (actionType !== "PURCHASE_RECEIPT" && productBatches.length === 0) ||
+            (isCycleCount && Boolean(selectedBatch) && hasValidQty && signedDelta === 0)
           }
         >
           {submitting ? (
@@ -652,7 +811,21 @@ function StockAdjustmentContent({
           ) : (
             <ArrowUpDown className="h-4 w-4" />
           )}
-          {submitting ? "Posting Movement..." : "Post Stock Movement"}
+          {submitting
+            ? "Posting Movement..."
+            : isCycleCount && selectedBatch && hasValidQty
+              ? signedDelta === 0
+                ? "Count Matches. Nothing to Post"
+                : `Post Adjustment (${signedDelta > 0 ? "+" : "−"}${formatNumber(Math.abs(signedDelta))} ea)`
+              : hasValidQty && selectedProduct && signedDelta !== 0
+                ? actionType === "PURCHASE_RECEIPT"
+                  ? `Receive Stock (+${formatNumber(signedDelta)} ea)`
+                  : actionType === "DAMAGED_WRITEOFF"
+                    ? `Write Off Damaged (−${formatNumber(-signedDelta)} ea)`
+                    : actionType === "EXPIRED_WRITEOFF"
+                      ? `Write Off Expired (−${formatNumber(-signedDelta)} ea)`
+                      : "Post Stock Movement"
+                : "Post Stock Movement"}
         </Button>
       </div>
     </form>

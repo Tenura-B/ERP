@@ -10,7 +10,6 @@ import { InventoryService } from './inventory.service.js';
 const adjustSchema = z.object({
   productId: z.string().min(1),
   batchId: z.string().optional(),
-  warehouseZone: z.string().min(1),
   type: z.enum([
     'ADJUSTMENT',
     'DAMAGED_WRITEOFF',

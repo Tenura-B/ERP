@@ -4,7 +4,7 @@ import * as React from "react";
 import { Download, Printer } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
 import { Input } from "@/components/ui/form-controls";
@@ -25,8 +25,7 @@ type ReportType =
   | "brand"
   | "customer"
   | "inventory"
-  | "expiry"
-  | "delivery";
+  | "expiry";
 
 function csvCell(val: string | number | null | undefined): string {
   const s = String(val ?? "");
@@ -112,16 +111,6 @@ export function ReportsView() {
     [state.batches, todayStr]
   );
 
-  const filteredDeliveries = React.useMemo(
-    () =>
-      state.deliveries.filter((d) => {
-        if (fromDate && d.dispatchDate < fromDate) return false;
-        if (toDate && d.dispatchDate > toDate) return false;
-        return true;
-      }),
-    [state.deliveries, fromDate, toDate]
-  );
-
   const exportCsv = () => {
     let header = "";
     let bodyRows: string[] = [];
@@ -174,30 +163,17 @@ export function ReportsView() {
         ].join(",")
       );
     } else if (report === "expiry") {
-      header = "BatchNumber,Product,Zone,ExpiryDate,OnHandBottles,DamagedBottles";
+      header = "BatchNumber,Product,Quarantined,ExpiryDate,OnHandBottles,DamagedBottles";
       bodyRows = expiryBatches.map((b) =>
         [
           csvCell(b.batchNumber),
           csvCell(
             state.products.find((p) => p.id === b.productId)?.name ?? ""
           ),
-          csvCell(b.warehouseZone),
+          csvCell(b.quarantined ? "Yes" : "No"),
           csvCell(b.expiryDate),
           csvCell(b.onHandBottles),
           csvCell(b.damagedBottles),
-        ].join(",")
-      );
-    } else if (report === "delivery") {
-      header = "DeliveryNumber,Route,DispatchDate,Status,Stops,DeliveredStops,CashCollectedLKR";
-      bodyRows = filteredDeliveries.map((d) =>
-        [
-          csvCell(d.deliveryNumber),
-          csvCell(d.routeName),
-          csvCell(d.dispatchDate),
-          csvCell(d.status),
-          csvCell(d.stops.length),
-          csvCell(d.stops.filter((s) => s.status === "Delivered").length),
-          csvCell(d.stops.reduce((s, x) => s + x.cashCollected, 0)),
         ].join(",")
       );
     } else {
@@ -229,7 +205,7 @@ export function ReportsView() {
     <div className="space-y-5">
       <PageHeader
         title="Reports & Analytics"
-        description="Operational sales, brand, customer, inventory valuation, expiry/damage, and delivery performance reports."
+        description="Operational sales, brand, customer, inventory valuation and expiry/damage reports."
         actions={
           <div className="flex gap-2 no-print">
             <Button variant="outline" onClick={exportCsv}>
@@ -257,10 +233,9 @@ export function ReportsView() {
                 { id: "customer", label: "Customer & AR" },
                 { id: "inventory", label: "Inventory & Movements" },
                 { id: "expiry", label: "Expiry & Damaged" },
-                { id: "delivery", label: "Delivery Performance" },
               ]}
             />
-            {(report === "sales" || report === "pnl" || report === "delivery") && (
+            {(report === "sales" || report === "pnl") && (
               <div className="flex items-center gap-2 text-xs no-print">
                 <span className="text-slate-500">From</span>
                 <Input
@@ -529,42 +504,6 @@ export function ReportsView() {
             />
           )}
 
-          {report === "delivery" && (
-            <div className="space-y-4">
-              <CardHeader className="px-0 pt-0">
-                <CardTitle>Fleet Delivery &amp; Cash Collection Report</CardTitle>
-              </CardHeader>
-              <DataTable
-                data={filteredDeliveries}
-                keyExtractor={(d) => d.id}
-                columns={[
-                  { key: "num", header: "Delivery #", cell: (d) => d.deliveryNumber },
-                  { key: "route", header: "Route", cell: (d) => d.routeName },
-                  {
-                    key: "stops",
-                    header: "Completed Stops",
-                    align: "center",
-                    cell: (d) =>
-                      `${d.stops.filter((s) => s.status === "Delivered" || s.status === "Partial").length}/${d.stops.length}`,
-                  },
-                  {
-                    key: "cash",
-                    header: "COD Collected",
-                    align: "right",
-                    cell: (d) =>
-                      formatCurrency(
-                        d.stops.reduce((s, x) => s + x.cashCollected, 0)
-                      ),
-                  },
-                  {
-                    key: "status",
-                    header: "Status",
-                    cell: (d) => <StatusBadge status={d.status} />,
-                  },
-                ]}
-              />
-            </div>
-          )}
         </CardContent>
       </Card>
     </div>

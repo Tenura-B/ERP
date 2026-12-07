@@ -17,7 +17,6 @@ import {
 export interface AdjustStockDto {
   productId: string;
   batchId?: string;
-  warehouseZone: string;
   type:
     | 'ADJUSTMENT'
     | 'DAMAGED_WRITEOFF'
@@ -99,7 +98,6 @@ export class InventoryService {
               `ADJ-${todayIso().slice(2).replaceAll('-', '')}`,
             expiryDate: dto.expiryDate || addDaysIso(todayIso(), 180),
             receivedDate: todayIso(),
-            warehouseZone: dto.warehouseZone,
             onHandBottles: dto.deltaBottles,
             reservedBottles: 0,
             damagedBottles: 0,

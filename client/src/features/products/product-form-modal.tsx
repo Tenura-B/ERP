@@ -15,7 +15,7 @@ import {
   Sparkles,
   Tag,
 } from "lucide-react";
-import type { Customer, Product, WarehouseZone } from "@/types/erp";
+import type { Customer, Product } from "@/types/erp";
 import type { ActionResult, SaveProductInput } from "@/store/erp-store";
 import { Modal } from "@/components/ui/modal";
 import { Button } from "@/components/ui/button";
@@ -50,7 +50,6 @@ interface ProductFormState {
   wholesalePricePerCase: string;
   lowStockThresholdCases: string;
   openingCases: string;
-  openingZone: WarehouseZone;
   openingExpiryDate: string;
   brandColor: string;
   active: boolean;
@@ -76,7 +75,6 @@ function buildInitialForm(product: Product | null): ProductFormState {
       wholesalePricePerCase: "",
       lowStockThresholdCases: "",
       openingCases: "",
-      openingZone: "Ambient High-Bay",
       openingExpiryDate: "",
       brandColor: "#163b6b",
       active: true,
@@ -109,7 +107,6 @@ function buildInitialForm(product: Product | null): ProductFormState {
     wholesalePricePerCase: String(product.wholesalePricePerCase),
     lowStockThresholdCases: String(product.lowStockThresholdCases),
     openingCases: "",
-    openingZone: "Ambient High-Bay",
     openingExpiryDate: "",
     brandColor: product.brandColor || "#163b6b",
     active: product.active,
@@ -352,7 +349,6 @@ function ProductFormContent({
       ...(!form.id && openingCasesNum > 0
         ? {
             openingCases: openingCasesNum,
-            openingZone: form.openingZone,
             openingExpiryDate: form.openingExpiryDate.trim() || undefined,
           }
         : {}),
@@ -748,25 +744,6 @@ function ProductFormContent({
                   inventory
                 </p>
               )}
-            </div>
-
-            <div>
-              <Label htmlFor="prod-opening-zone">Storage Zone</Label>
-              <Select
-                id="prod-opening-zone"
-                disabled={!(Number(form.openingCases) > 0)}
-                value={form.openingZone}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    openingZone: e.target.value as WarehouseZone,
-                  })
-                }
-              >
-                <option value="Ambient High-Bay">Ambient High-Bay</option>
-                <option value="Chilled Beverage Bay">Chilled Beverage Bay</option>
-                <option value="Water & Juice Rack">Water &amp; Juice Rack</option>
-              </Select>
             </div>
 
             <div>

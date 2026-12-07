@@ -217,7 +217,6 @@ export class PurchasesService {
   async receivePurchaseOrder(
     poId: string,
     dto: {
-      warehouseZone: string;
       paymentStatus?: 'Unpaid' | 'Paid';
       paymentMethod?: 'Cash' | 'Bank Transfer' | 'Cheque';
       paymentReference?: string;
@@ -307,7 +306,6 @@ export class PurchasesService {
             batchNumber: rec.batchNumber,
             expiryDate: rec.expiryDate,
             receivedDate: todayIso(),
-            warehouseZone: dto.warehouseZone,
             onHandBottles: bottles,
             reservedBottles: 0,
             damagedBottles: 0,

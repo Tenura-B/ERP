@@ -25,7 +25,6 @@ const DEV_PRODUCTS = [
     brandColor: '#dc2626',
     openingCases: 60,
     expiryDays: 210,
-    zone: 'Ambient High-Bay',
   },
   {
     sku: 'CC-330',
@@ -42,7 +41,6 @@ const DEV_PRODUCTS = [
     brandColor: '#dc2626',
     openingCases: 45,
     expiryDays: 240,
-    zone: 'Chilled Beverage Bay',
   },
   {
     sku: 'FAN-1500',
@@ -59,7 +57,6 @@ const DEV_PRODUCTS = [
     brandColor: '#ea580c',
     openingCases: 30,
     expiryDays: 14, // Triggers FEFO expiring-soon alert cleanly
-    zone: 'Ambient High-Bay',
   },
   {
     sku: 'SPR-500',
@@ -76,7 +73,6 @@ const DEV_PRODUCTS = [
     brandColor: '#16a34a',
     openingCases: 50,
     expiryDays: 180,
-    zone: 'Ambient High-Bay',
   },
   {
     sku: 'AQU-500',
@@ -93,7 +89,6 @@ const DEV_PRODUCTS = [
     brandColor: '#0284c7',
     openingCases: 80,
     expiryDays: 365,
-    zone: 'Water & Juice Rack',
   },
   {
     sku: 'EGB-400',
@@ -110,7 +105,6 @@ const DEV_PRODUCTS = [
     brandColor: '#ca8a04',
     openingCases: 35,
     expiryDays: 160,
-    zone: 'Ambient High-Bay',
   },
   {
     sku: 'RBL-250',
@@ -127,7 +121,6 @@ const DEV_PRODUCTS = [
     brandColor: '#1d4ed8',
     openingCases: 8, // Intentionally below threshold (15) to test Low Stock alert
     expiryDays: 290,
-    zone: 'Chilled Beverage Bay',
   },
   {
     sku: 'TWT-500',
@@ -144,7 +137,6 @@ const DEV_PRODUCTS = [
     brandColor: '#0d9488',
     openingCases: 28,
     expiryDays: 150,
-    zone: 'Water & Juice Rack',
   },
 ];
 
@@ -221,7 +213,7 @@ async function main() {
     // 3. Upsert sample beverage SKUs + initial FEFO batches
     const today = todayIso();
     for (const item of DEV_PRODUCTS) {
-      const { openingCases, expiryDays, zone, ...productData } = item;
+      const { openingCases, expiryDays, ...productData } = item;
       const product = await prisma.product.upsert({
         where: { sku: productData.sku },
         update: productData,
@@ -239,7 +231,6 @@ async function main() {
             batchNumber: `${product.sku.replaceAll('-', '')}-LOT1`,
             expiryDate: addDaysIso(today, expiryDays),
             receivedDate: today,
-            warehouseZone: zone,
             onHandBottles: bottles,
             reservedBottles: 0,
             damagedBottles: 0,

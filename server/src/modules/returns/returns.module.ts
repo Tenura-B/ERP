@@ -246,7 +246,7 @@ export class ReturnsController {
         const healthyBatch = await tx.inventoryBatch.findFirst({
           where: {
             productId: ret.productId,
-            warehouseZone: { not: 'Quarantine Zone' },
+            quarantined: false,
             expiryDate: { gte: minHealthyExpiry },
           },
           orderBy: { expiryDate: 'asc' },
@@ -265,7 +265,6 @@ export class ReturnsController {
               batchNumber: `RET-${ret.returnNumber.slice(-3)}`,
               expiryDate: addDaysIso(today, 120),
               receivedDate: today,
-              warehouseZone: 'Ambient High-Bay',
               onHandBottles: bottles,
               reservedBottles: 0,
               damagedBottles: 0,
@@ -298,7 +297,7 @@ export class ReturnsController {
             batchNumber: `QRN-${ret.returnNumber.slice(-3)}`,
             expiryDate: addDaysIso(today, 30),
             receivedDate: today,
-            warehouseZone: 'Quarantine Zone',
+            quarantined: true,
             onHandBottles: bottles,
             reservedBottles: 0,
             damagedBottles: RESTOCKABLE_CONDITIONS.has(ret.condition)
@@ -315,7 +314,7 @@ export class ReturnsController {
             type: 'ADJUSTMENT',
             quantityBottles: bottles,
             reference: ret.returnNumber,
-            note: `Moved ${bottles} ea to Quarantine Zone (${ret.condition})`,
+            note: `Moved ${bottles} ea to quarantine (${ret.condition})`,
             performedBy: actor.name,
           },
         });
