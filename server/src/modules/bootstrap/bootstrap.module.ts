@@ -6,6 +6,7 @@ import {
   toCents,
   syncOverdueInvoices,
   toNumber,
+  parsePaymentTerms,
 } from '../../common/erp-helpers.js';
 import {
   CurrentUser,
@@ -288,7 +289,17 @@ export class BootstrapController {
       cashByOrder.set(p.reference, (cashByOrder.get(p.reference) ?? 0) + toCents(p.amount));
     }
 
+    const routePlans = await this.prisma.routePlan.findMany({
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const cheques = hasAny('payments:read', 'payments:write', 'trips:read', 'reports:read')
+      ? await this.prisma.cheque.findMany({ orderBy: { createdAt: 'desc' } })
+      : [];
+
     return {
+      routePlans,
+      cheques: cheques.map((c) => ({ ...c, amount: toNumber(c.amount) })),
       activeUserId: currentUser.id,
       settings: {
         companyName: settings.companyName,
@@ -298,6 +309,7 @@ export class BootstrapController {
         taxId: settings.taxId,
         taxRatePct: toNumber(settings.taxRatePct),
         defaultCreditTermDays: settings.defaultCreditTermDays,
+        paymentTerms: parsePaymentTerms(settings),
         fefoEnabled: settings.fefoEnabled,
         blockOverCreditLimit: settings.blockOverCreditLimit,
         lowStockAlertsEnabled: settings.lowStockAlertsEnabled,
@@ -529,6 +541,10 @@ export class BootstrapController {
             cogs: fromCents(cogsCents),
             grossProfit: fromCents(grossProfitCents),
             expenses: fromCents(expensesCents),
+            expenseBreakdown: t.expenses.reduce<Record<string, number>>((acc, e) => {
+              acc[e.category] = fromCents(toCents(acc[e.category] ?? 0) + toCents(e.amount));
+              return acc;
+            }, {}),
             stockLoss: fromCents(lossCents),
             netProfit: fromCents(grossProfitCents - expensesCents - lossCents),
             expectedCash: fromCents(expectedCashCents),

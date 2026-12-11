@@ -20,7 +20,7 @@ import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
-import { formatCurrency, formatDate } from "@/lib/utils";
+import { formatCurrency, formatDate, termOptions } from "@/lib/utils";
 
 const CUSTOMER_CATEGORIES: CustomerCategory[] = [
   "Supermarket",
@@ -32,7 +32,21 @@ const CUSTOMER_CATEGORIES: CustomerCategory[] = [
 ];
 
 export function CustomersView() {
-  const { state, hasPermission, addCustomer, updateCustomer } = useErp();
+  const { state, hasPermission, addCustomer, updateCustomer, updateSettings } = useErp();
+  const canEditTerms = hasPermission("settings:manage");
+  const [editingTerms, setEditingTerms] = React.useState<{ label: string; days: number }[] | null>(null);
+  const [termsError, setTermsError] = React.useState("");
+  const saveTerms = async () => {
+    if (!editingTerms) return;
+    const clean = editingTerms.map((t) => ({ label: t.label.trim(), days: Number.isNaN(t.days) ? 0 : t.days }));
+    if (clean.some((t) => !t.label)) return setTermsError("Every term needs a name.");
+    if (new Set(clean.map((t) => t.label.toLowerCase())).size !== clean.length) return setTermsError("Term names must be unique.");
+    const res = await updateSettings({ ...state.settings, paymentTerms: clean });
+    if (!res.ok) return setTermsError(res.message);
+    if (!clean.some((t) => t.label === terms)) setTerms(clean[0].label);
+    setEditingTerms(null);
+    setTermsError("");
+  };
   const canWrite = hasPermission("customers:write");
 
   const [search, setSearch] = React.useState("");
@@ -55,7 +69,7 @@ export function CustomersView() {
   const [email, setEmail] = React.useState("");
   const [billing, setBilling] = React.useState("");
   const [delivery, setDelivery] = React.useState("");
-  const [terms, setTerms] = React.useState<"Cash" | "Net 7" | "Net 15" | "Net 30">("Net 15");
+  const [terms, setTerms] = React.useState<string>("Net 15");
   const [creditLimit, setCreditLimit] = React.useState("");
   const [discountPct, setDiscountPct] = React.useState("");
   const [active, setActive] = React.useState(true);
@@ -437,13 +451,41 @@ export function CustomersView() {
               <Label>Payment Terms</Label>
               <Select
                 value={terms}
-                onChange={(e) => setTerms(e.target.value as typeof terms)}
+                onChange={(e) => setTerms(e.target.value)}
               >
-                <option value="Cash">Cash</option>
-                <option value="Net 7">Net 7</option>
-                <option value="Net 15">Net 15</option>
-                <option value="Net 30">Net 30</option>
+                {termOptions(state.settings.paymentTerms, terms).map((t) => (
+                  <option key={t.label} value={t.label}>{t.label}{t.days ? ` (${t.days} days)` : ""}</option>
+                ))}
               </Select>
+              {canEditTerms && !editingTerms && (
+                <button
+                  type="button"
+                  className="mt-1 cursor-pointer text-xs font-semibold text-blue-700"
+                  onClick={() => setEditingTerms(termOptions(state.settings.paymentTerms).map((t) => ({ ...t })))}
+                >
+                  Edit / add terms
+                </button>
+              )}
+              {editingTerms && (
+                <div className="mt-2 space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+                  {termsError && <p className="text-xs text-rose-600">{termsError}</p>}
+                  {editingTerms.map((t, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <Input value={t.label} placeholder="e.g. Net 45" onChange={(e) => setEditingTerms(editingTerms.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))} />
+                      <Input inputMode="numeric" className="w-20" value={Number.isNaN(t.days) ? "" : t.days} onChange={(e) => { const raw = e.target.value.replace(/\D/g, "").slice(0, 3); setEditingTerms(editingTerms.map((x, j) => (j === i ? { ...x, days: raw === "" ? NaN : parseInt(raw, 10) } : x))); }} />
+                      <span className="text-xs text-slate-500">days</span>
+                      <button type="button" disabled={editingTerms.length <= 1} className="cursor-pointer text-xs font-semibold text-rose-600 disabled:opacity-40" onClick={() => setEditingTerms(editingTerms.filter((_, j) => j !== i))}>Remove</button>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between">
+                    <button type="button" className="cursor-pointer text-xs font-semibold text-blue-700" onClick={() => setEditingTerms([...editingTerms, { label: "", days: 30 }])}>+ Add term</button>
+                    <div className="flex gap-2">
+                      <button type="button" className="cursor-pointer text-xs font-semibold text-slate-600" onClick={() => { setEditingTerms(null); setTermsError(""); }}>Cancel</button>
+                      <button type="button" className="cursor-pointer rounded-md bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white" onClick={() => void saveTerms()}>Save terms</button>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
             <div>
               <Label>Credit Limit (LKR)</Label>

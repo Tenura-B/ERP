@@ -17,6 +17,7 @@ import {
   percentOfCents,
   recordActivity,
   resolveProductUnitPriceCents,
+  resolveTermDays,
   roundMoney,
   toBottles,
   toCents,
@@ -32,6 +33,8 @@ export interface PosCheckoutDto {
   customerId?: string;
   /** Name typed at the counter for an unregistered walk-in customer (printed on the bill). */
   walkInName?: string;
+  /** Route plan (lorry) the bill is assigned to. */
+  routeId?: string;
   paymentMethod: 'Cash' | 'Card' | 'Bank Transfer' | 'Online Payment' | 'Credit';
   amountTendered?: number;
   cartDiscountType?: 'percent' | 'amount';
@@ -284,6 +287,235 @@ export class PosService {
     };
   }
 
+  /** Validate an optional route assignment and return its id. */
+  private async resolveRouteId(
+    tx: PrismaTx,
+    routeId?: string,
+  ): Promise<string | null> {
+    if (!routeId) return null;
+    const route = await tx.routePlan.findUnique({ where: { id: routeId } });
+    if (!route) throw new BadRequestException('Selected route no longer exists.');
+    return route.id;
+  }
+
+  /**
+   * Finds (or opens) today's trip for the route's lorry and issues the bill's
+   * stock from the warehouse onto it, so the van stock stays exact.
+   */
+  private async loadRouteVanInTx(
+    tx: PrismaTx,
+    routeId: string,
+    bottlesByProduct: Map<string, number>,
+    useFefo: boolean,
+    actor: ActorInfo,
+  ): Promise<VanSaleContext> {
+    const route = await tx.routePlan.findUnique({ where: { id: routeId } });
+    if (!route) throw new BadRequestException('Selected route no longer exists.');
+    if (!route.vehicleId) {
+      throw new BadRequestException(
+        `Route ${route.name} has no lorry. Edit the route and choose a lorry first.`,
+      );
+    }
+    // Serialise billing per lorry so two simultaneous bills cannot each open a trip.
+    await tx.$queryRaw`SELECT id FROM \`Vehicle\` WHERE id = ${route.vehicleId} FOR UPDATE`;
+    const vehicle = await tx.vehicle.findUniqueOrThrow({ where: { id: route.vehicleId } });
+    const now = nowTimestamp();
+
+    let trip = await tx.routeTrip.findFirst({
+      where: {
+        vehicleId: vehicle.id,
+        status: { in: ['Planned', 'Loaded', 'On Route', 'Returned'] },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (trip?.status === 'Returned') {
+      throw new BadRequestException(
+        `${trip.tripNumber} has returned and is waiting to be settled. Settle it before billing this lorry again.`,
+      );
+    }
+    if (!trip) {
+      const driver =
+        (vehicle.driverId
+          ? await tx.driver.findUnique({ where: { id: vehicle.driverId } })
+          : null) ?? (await tx.driver.findFirst({ where: { vehicleId: vehicle.id } }));
+      if (!driver) {
+        throw new BadRequestException(
+          `Lorry ${vehicle.registrationNumber} has no driver assigned. Assign a driver first.`,
+        );
+      }
+      const year = new Date().getFullYear();
+      const tripNumber = await nextDocNumber(tx, `TRP-${year}`, `TRP-${year}`, 4);
+      trip = await tx.routeTrip.create({
+        data: {
+          tripNumber,
+          tripDate: todayIso(),
+          routeName: route.name,
+          vehicleId: vehicle.id,
+          driverId: driver.id,
+          status: 'On Route',
+          startMileage: vehicle.mileageKm,
+          loadedAt: now,
+          departedAt: now,
+          createdBy: actor.name,
+          notes: 'Opened automatically from counter POS billing',
+        },
+      });
+      await tx.vehicle.update({ where: { id: vehicle.id }, data: { status: 'On Route' } });
+      await tx.driver.update({ where: { id: driver.id }, data: { status: 'On Route' } });
+      // Leftover stock kept on this lorry from earlier days becomes the opening balance.
+      const carried = await tx.vanStockItem.findMany({
+        where: {
+          carryClaimed: false,
+          carriedOutBottles: { gt: 0 },
+          trip: { vehicleId: vehicle.id, status: 'Settled' },
+        },
+      });
+      for (const c of carried) {
+        await tx.vanStockItem.upsert({
+          where: { tripId_batchId: { tripId: trip.id, batchId: c.batchId } },
+          update: {
+            loadedBottles: { increment: c.carriedOutBottles },
+            openingBottles: { increment: c.carriedOutBottles },
+          },
+          create: {
+            tripId: trip.id,
+            productId: c.productId,
+            batchId: c.batchId,
+            loadedBottles: c.carriedOutBottles,
+            openingBottles: c.carriedOutBottles,
+            unitCostPerBottle: c.unitCostPerBottle,
+          },
+        });
+        await tx.vanStockItem.update({ where: { id: c.id }, data: { carryClaimed: true } });
+      }
+    } else if (trip.status !== 'On Route') {
+      trip = await tx.routeTrip.update({
+        where: { id: trip.id },
+        data: { status: 'On Route', loadedAt: trip.loadedAt ?? now, departedAt: trip.departedAt ?? now },
+      });
+    }
+
+    for (const [productId, bottles] of bottlesByProduct.entries()) {
+      const allocations = await allocateFefoBatches(tx, productId, bottles, 'deduct_direct', {
+        strict: true,
+        useFefo,
+      });
+      for (const alloc of allocations) {
+        const batch = await tx.inventoryBatch.findUniqueOrThrow({
+          where: { id: alloc.batchId },
+          select: { unitCostPerBottle: true },
+        });
+        await tx.vanStockItem.upsert({
+          where: { tripId_batchId: { tripId: trip.id, batchId: alloc.batchId } },
+          update: { loadedBottles: { increment: alloc.bottles } },
+          create: {
+            tripId: trip.id,
+            productId,
+            batchId: alloc.batchId,
+            loadedBottles: alloc.bottles,
+            unitCostPerBottle: batch.unitCostPerBottle,
+          },
+        });
+        await tx.stockMovement.create({
+          data: {
+            timestamp: now,
+            productId,
+            batchId: alloc.batchId,
+            type: 'VAN_LOAD',
+            quantityBottles: -alloc.bottles,
+            reference: trip.tripNumber,
+            note: `Issued to lorry ${vehicle.registrationNumber} at billing (${alloc.bottles} ea)`,
+            performedBy: actor.name,
+          },
+        });
+      }
+    }
+    return {
+      tripId: trip.id,
+      tripNumber: trip.tripNumber,
+      vehicleLabel: vehicle.registrationNumber,
+    };
+  }
+
+  /**
+   * Loads the lorry for its waiting counter bills: issues exactly the billed
+   * items from the warehouse onto the lorry's trip and marks those bills loaded.
+   * orderIds = manual selection; omitted = auto (every waiting bill of the route).
+   */
+  async loadLorryFromBillsInTx(
+    tx: PrismaTx,
+    routeId: string,
+    orderIds: string[] | undefined,
+    actor: ActorInfo,
+  ) {
+    const orders = await tx.salesOrder.findMany({
+      where: {
+        routeId,
+        channel: 'Route',
+        stockDeducted: false,
+        status: { not: 'Cancelled' },
+        ...(orderIds?.length ? { id: { in: orderIds } } : {}),
+      },
+      include: { items: true },
+      orderBy: { createdAt: 'asc' },
+    });
+    if (!orders.length) {
+      throw new BadRequestException(
+        'No counter bills are waiting to be loaded for this lorry. Bill the items at the POS counter first.',
+      );
+    }
+    const bottlesByProduct = new Map<string, number>();
+    for (const o of orders) {
+      for (const it of o.items) {
+        bottlesByProduct.set(
+          it.productId,
+          (bottlesByProduct.get(it.productId) ?? 0) + it.quantity * it.bottlesPerUnit,
+        );
+      }
+    }
+    const settings = await tx.systemSetting.findUnique({ where: { id: 'default' } });
+    const van = await this.loadRouteVanInTx(
+      tx,
+      routeId,
+      bottlesByProduct,
+      settings?.fefoEnabled ?? true,
+      actor,
+    );
+    for (const [productId, bottles] of bottlesByProduct.entries()) {
+      await deductVanStockInTx(tx, van.tripId, productId, bottles);
+    }
+    for (const o of orders) {
+      await tx.salesOrder.update({
+        where: { id: o.id },
+        data: {
+          channel: 'Van',
+          tripId: van.tripId,
+          status: 'Delivered',
+          stockDeducted: true,
+          notes: `Van sale ${van.tripNumber} (${van.vehicleLabel})`,
+        },
+      });
+      for (const it of o.items) {
+        await tx.salesOrderItem.update({
+          where: { id: it.id },
+          data: { deliveredQty: it.quantity },
+        });
+      }
+    }
+    await recordActivity(
+      tx,
+      actor,
+      'Van Sales',
+      'Loaded Lorry From Bills',
+      `${van.tripNumber} — ${orders.length} bill(s) loaded on ${van.vehicleLabel}`,
+    );
+    return {
+      ok: true,
+      message: `${orders.length} bill(s) loaded on ${van.vehicleLabel} (${van.tripNumber}).`,
+      tripId: van.tripId,
+    };
+  }
+
   async checkout(dto: PosCheckoutDto, actor: ActorInfo, van?: VanSaleContext) {
     return this.prisma.$transaction((tx) => this.checkoutInTx(tx, dto, actor, van));
   }
@@ -292,7 +524,7 @@ export class PosService {
     tx: PrismaTx,
     dto: PosCheckoutDto,
     actor: ActorInfo,
-    van?: VanSaleContext,
+    vanIn?: VanSaleContext,
   ) {
     {
       const {
@@ -308,24 +540,68 @@ export class PosService {
         orderItems,
       } = await this.preparePosCart(tx, dto, actor);
 
+      // Selecting a lorry makes this a LOAD, not a bill: stock goes from the warehouse
+      // onto the lorry's trip. Nothing is invoiced; what was sold is decided at End Day
+      // from what comes back, and leftovers stay on the lorry for the next day.
+      if (!vanIn && dto.routeId) {
+        const loaded = await this.loadRouteVanInTx(tx, dto.routeId, bottlesByProduct, useFefo, actor);
+        const totalBottles = [...bottlesByProduct.values()].reduce((a, b) => a + b, 0);
+        await recordActivity(
+          tx,
+          actor,
+          'Van Sales',
+          'Loaded Lorry From POS',
+          `${loaded.tripNumber} — ${totalBottles} ea loaded on ${loaded.vehicleLabel}`,
+        );
+        return {
+          ok: true,
+          message: `Loaded on ${loaded.vehicleLabel} (${loaded.tripNumber}). Sales are counted at End Day.`,
+          orderId: '',
+          orderNumber: loaded.tripNumber,
+          invoiceId: '',
+          invoiceNumber: '',
+          totalAmount,
+          changeDue: 0,
+          paidAmount: 0,
+          payment: null,
+        };
+      }
+
+      const van = vanIn;
+      // Lorry bill: invoiced now, but stock leaves the warehouse only when the lorry
+      // is loaded from the Van Stock screen (loadLorryFromBillsInTx).
+      const routeBill = !van && !!dto.routeId;
+
       let changeDue = 0;
+      // Amount actually paid now; less than the total = part payment (registered customers only).
+      let paidNowAmount = dto.paymentMethod === 'Credit' ? 0 : totalAmount;
       if (dto.paymentMethod === 'Cash' && dto.amountTendered !== undefined) {
         const tendered = roundMoney(dto.amountTendered);
         if (tendered < totalAmount) {
-          throw new BadRequestException(
-            `Cash tendered (LKR ${tendered.toLocaleString()}) is less than total (LKR ${totalAmount.toLocaleString()}).`,
-          );
+          if (customer.code === 'CUS-WALKIN') {
+            throw new BadRequestException(
+              'Part payment needs a registered customer. Register or select the customer first.',
+            );
+          }
+          if (tendered <= 0) {
+            throw new BadRequestException(
+              'Enter the amount received, or use Credit for an unpaid sale.',
+            );
+          }
+          paidNowAmount = tendered;
+        } else {
+          changeDue = roundMoney(tendered - totalAmount);
         }
-        changeDue = roundMoney(tendered - totalAmount);
       }
 
       const year = new Date().getFullYear();
-      const docPrefix = van ? `VAN-${year}` : `POS-${year}`;
+      const docPrefix = van ? `VAN-${year}` : routeBill ? `LRY-${year}` : `POS-${year}`;
       const orderNumber = await nextDocNumber(tx, docPrefix, docPrefix, 4);
       const today = todayIso();
 
       // Lock and deduct FEFO unreserved stock (paid + free bonus bottles)
       for (const [productId, bottles] of bottlesByProduct.entries()) {
+        if (routeBill) continue;
         if (van) {
           // Warehouse stock already left at load time; only the lorry is decremented.
           await deductVanStockInTx(tx, van.tripId, productId, bottles);
@@ -363,13 +639,14 @@ export class PosService {
         data: {
           orderNumber,
           orderType: 'Sales Order',
-          channel: van ? 'Van' : 'POS',
+          channel: van ? 'Van' : routeBill ? 'Route' : 'POS',
           tripId: van?.tripId ?? null,
+          routeId: await this.resolveRouteId(tx, dto.routeId),
           customerId: customer.id,
           orderDate: today,
           deliveryDate: today,
           paymentType: dto.paymentMethod === 'Credit' ? 'Credit' : 'Cash',
-          status: 'Delivered',
+          status: routeBill ? 'Confirmed' : 'Delivered',
           warehouseName:
             settings?.warehouseName ?? 'Central Distribution Warehouse',
           salesRepId: actor.id,
@@ -378,12 +655,14 @@ export class PosService {
           taxAmount,
           totalAmount,
           stockReserved: false,
-          stockDeducted: true,
+          stockDeducted: !routeBill,
           notes:
             dto.notes ??
             (van
               ? `Van sale ${van.tripNumber} (${van.vehicleLabel})${freeNote}`
-              : `Counter POS instant dispatch${freeNote}`),
+              : routeBill
+                ? `Lorry bill - waiting to be loaded${freeNote}`
+                : `Counter POS instant dispatch${freeNote}`),
           billingAddressSnapshot: customer.billingAddress,
           deliveryAddressSnapshot: customer.deliveryAddress,
           items: {
@@ -392,7 +671,7 @@ export class PosService {
               unit: it.unit,
               bottlesPerUnit: it.bottlesPerUnit,
               quantity: it.quantity,
-              deliveredQty: it.quantity,
+              deliveredQty: routeBill ? 0 : it.quantity,
               unitPrice: it.unitPrice,
               discountPct: it.discountPct,
               lineTaxAmount: it.lineTaxAmount,
@@ -415,13 +694,11 @@ export class PosService {
 
       const termDays =
         dto.paymentMethod === 'Credit'
-          ? customer.paymentTerms === 'Net 30'
-            ? 30
-            : customer.paymentTerms === 'Net 15'
-              ? 15
-              : customer.paymentTerms === 'Net 7'
-                ? 7
-                : settings?.defaultCreditTermDays ?? 15
+          ? resolveTermDays(
+              customer.paymentTerms,
+              settings,
+              settings?.defaultCreditTermDays ?? 15,
+            )
           : 0;
 
       const invoiceNumber = await nextDocNumber(
@@ -430,7 +707,6 @@ export class PosService {
         `INV-${year}`,
         4,
       );
-      const isPaidNow = dto.paymentMethod !== 'Credit';
 
       const invoice = await tx.salesInvoice.create({
         data: {
@@ -445,8 +721,13 @@ export class PosService {
           deliveryCharge: 0,
           creditNoteAmount: 0,
           totalAmount,
-          paidAmount: isPaidNow ? totalAmount : 0,
-          status: isPaidNow ? 'Paid' : 'Unpaid',
+          paidAmount: paidNowAmount,
+          status:
+            paidNowAmount >= totalAmount
+              ? 'Paid'
+              : paidNowAmount > 0
+                ? 'Partially Paid'
+                : 'Unpaid',
           customerNameSnapshot:
             customer.code === 'CUS-WALKIN' && dto.walkInName?.trim()
               ? dto.walkInName.trim()
@@ -484,7 +765,7 @@ export class PosService {
       });
 
       let payment: unknown = null;
-      if (isPaidNow) {
+      if (paidNowAmount > 0) {
         const receiptNumber = await nextDocNumber(
           tx,
           `PAY-${year}`,
@@ -497,20 +778,25 @@ export class PosService {
             customerId: customer.id,
             date: today,
             method: dto.paymentMethod,
-            amount: totalAmount,
+            amount: paidNowAmount,
             status: 'Posted',
             collectedBy: actor.name,
             reference: dto.reference ?? orderNumber,
             allocations: {
-              create: [{ invoiceId: invoice.id, amount: totalAmount }],
+              create: [{ invoiceId: invoice.id, amount: paidNowAmount }],
             },
           },
           include: { allocations: true },
         });
-      } else {
+      }
+      if (paidNowAmount < totalAmount) {
         await tx.customer.update({
           where: { id: customer.id },
-          data: { outstandingBalance: { increment: totalAmount } },
+          data: {
+            outstandingBalance: {
+              increment: roundMoney(totalAmount - paidNowAmount),
+            },
+          },
         });
       }
 
@@ -524,13 +810,18 @@ export class PosService {
 
       return {
         ok: true,
-        message: `${orderNumber} completed and dispatched (${invoiceNumber}).`,
+        message: routeBill
+          ? `${orderNumber} billed (${invoiceNumber}). Waiting to be loaded on the lorry.`
+          : paidNowAmount > 0 && paidNowAmount < totalAmount
+            ? `${orderNumber} dispatched (${invoiceNumber}). Part payment LKR ${paidNowAmount.toLocaleString()} received; LKR ${roundMoney(totalAmount - paidNowAmount).toLocaleString()} outstanding.`
+            : `${orderNumber} completed and dispatched (${invoiceNumber}).`,
         orderId: order.id,
         orderNumber,
         invoiceId: invoice.id,
         invoiceNumber,
         totalAmount,
         changeDue,
+        paidAmount: paidNowAmount,
         payment,
       };
     }
@@ -593,6 +884,7 @@ export class PosService {
           orderNumber,
           orderType: 'Sales Order',
           channel: 'POS',
+          routeId: await this.resolveRouteId(tx, dto.routeId),
           customerId: customer.id,
           orderDate: today,
           deliveryDate: today,

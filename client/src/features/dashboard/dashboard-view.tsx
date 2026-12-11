@@ -37,6 +37,7 @@ import {
 } from "@/lib/utils";
 import { computeFinancialSummary } from "@/lib/financial-helpers";
 import { useLocalTodayIso } from "@/lib/use-local-today";
+import { FleetBoard } from "./fleet-board";
 import {
   PERIOD_OPTIONS,
   inDateRange,
@@ -45,7 +46,7 @@ import {
 } from "@/lib/date-range";
 
 export function DashboardView() {
-  const { state, getProductStock, hasPermission } = useErp();
+  const { state, getProductStock, hasPermission, activeUser } = useErp();
   const [topPeriod, setTopPeriod] = React.useState<"month" | "all">("all");
   const [vehiclePeriod, setVehiclePeriod] = React.useState<"today" | "month">("month");
 
@@ -457,12 +458,14 @@ export function DashboardView() {
       {/* Header */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-xl font-bold tracking-tight text-slate-900">
-            Sales &amp; Operations Dashboard
+          <p className="text-xs font-medium text-slate-500">
+            {todayStr ? `${greeting()}, ${activeUser.name.split(" ")[0]}` : " "}
+          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+            Operations Dashboard
           </h1>
           <p className="mt-1 text-xs text-slate-500">
-            Live commercial overview of sales, orders, collections, inventory,
-            and route fulfillment.
+            Sales, fleet, deliveries, collections and stock at a glance.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -553,6 +556,9 @@ export function DashboardView() {
           tone="purple"
         />
       </div>
+
+      {/* Fleet: one card per lorry */}
+      {hasPermission("trips:read") && <FleetBoard today={todayStr} />}
 
       {/* Row 2: Sales Trends (2/3) + Top Revenue Products Pie (1/3) */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -910,4 +916,11 @@ export function DashboardView() {
       </div>
     </div>
   );
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  if (h < 12) return "Good morning";
+  if (h < 17) return "Good afternoon";
+  return "Good evening";
 }

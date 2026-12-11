@@ -29,7 +29,7 @@ const customerSchema = z.object({
   email: z.string().trim().default(''),
   billingAddress: z.string().trim().min(1),
   deliveryAddress: z.string().trim().min(1),
-  paymentTerms: z.enum(['Cash', 'Net 7', 'Net 15', 'Net 30']),
+  paymentTerms: z.string().trim().min(1).max(30),
   creditLimit: z.coerce.number().min(0),
   customDiscountPct: z.coerce.number().min(0).max(50).default(0),
   active: z.boolean().default(true),

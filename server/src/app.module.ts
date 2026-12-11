@@ -22,6 +22,8 @@ import { ExpensesModule } from './modules/expenses/expenses.module.js';
 import { AdminModule } from './modules/admin/admin.module.js';
 import { PosModule } from './modules/pos/pos.module.js';
 import { RouteTripsModule } from './modules/route-trips/route-trips.module.js';
+import { RoutePlansModule } from './modules/route-plans/route-plans.module.js';
+import { ChequesModule } from './modules/cheques/cheques.module.js';
 
 @Module({
   imports: [
@@ -46,6 +48,8 @@ import { RouteTripsModule } from './modules/route-trips/route-trips.module.js';
     AdminModule,
     PosModule,
     RouteTripsModule,
+    RoutePlansModule,
+    ChequesModule,
   ],
   controllers: [AppController],
   providers: [

@@ -291,73 +291,147 @@ function LoadStockForm({
 export function EndDayModal({
   trip,
   onClose,
+  onSettled,
 }: {
   trip: RouteTrip | null;
   onClose: () => void;
+  onSettled?: (id: string) => void;
 }) {
   if (!trip) return null;
-  return <EndDayForm key={trip.id} trip={trip} onClose={onClose} />;
+  return <EndDayForm key={trip.id} trip={trip} onClose={onClose} onSettled={onSettled} />;
 }
 
-function EndDayForm({ trip, onClose }: { trip: RouteTrip; onClose: () => void }) {
+/** Day summary of a settled trip, built from the saved trip data. */
+export function TripSummaryModal({ trip, onClose }: { trip: RouteTrip | null; onClose: () => void }) {
+  const { state } = useErp();
+  if (!trip) return null;
+  const productById = new Map(state.products.map((p) => [p.id, p]));
+  const m = new Map<string, { productId: string; loaded: number; left: number; damaged: number }>();
+  for (const r of trip.stock) {
+    const g = m.get(r.productId) ?? { productId: r.productId, loaded: 0, left: 0, damaged: 0 };
+    g.loaded += r.loadedBottles;
+    g.left += r.countedGoodBottles;
+    g.damaged += r.damagedOnVanBottles ?? 0;
+    m.set(r.productId, g);
+  }
+  const rows = Array.from(m.values()).map((g) => {
+    const p = productById.get(g.productId);
+    return { ...g, p, bpc: Math.max(1, p?.bottlesPerCase ?? 1), sold: Math.max(0, g.loaded - g.left - g.damaged) };
+  });
+  const cs = (f: (r: (typeof rows)[number]) => number) => rows.reduce((s, r) => s + f(r) / r.bpc, 0);
+  const sm = trip.summary;
+  return (
+    <Modal open onClose={onClose} size="xl" title={`Day Summary · ${trip.vehicleRegistration}`} description={`${trip.tripNumber} · ${trip.tripDate}`}>
+      <div className="space-y-5">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Stat label="Loaded" value={`${cs((r) => r.loaded).toFixed(1)} cs`} />
+          <Stat label="Sold" value={`${cs((r) => r.sold).toFixed(1)} cs`} tone="good" />
+          <Stat label="Left on lorry" value={`${cs((r) => r.left).toFixed(1)} cs`} />
+          <Stat label="Sales" value={formatCurrency(sm.netSales)} />
+        </div>
+        <div className="overflow-hidden rounded-xl border border-slate-200">
+          <div className="grid grid-cols-[1.6fr_1fr_1fr_1fr] gap-3 bg-slate-50 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+            <span>Product</span><span className="text-right">Loaded</span><span className="text-right">Sold</span><span className="text-right">Left</span>
+          </div>
+          <div className="divide-y divide-slate-100 text-sm">
+            {rows.length === 0 && <p className="px-4 py-6 text-center text-xs text-slate-400">No stock on this trip.</p>}
+            {rows.map((r) => (
+              <div key={r.productId} className="grid grid-cols-[1.6fr_1fr_1fr_1fr] gap-3 px-4 py-2.5 tabular-nums">
+                <span className="truncate font-medium text-slate-900">{r.p?.name ?? "Product"}</span>
+                <span className="text-right">{caseLabel(r.loaded, r.p)}</span>
+                <span className="text-right text-emerald-700">{caseLabel(r.sold, r.p)}</span>
+                <span className="text-right">{caseLabel(r.left, r.p)}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <Stat label="Gross profit" value={formatCurrency(sm.grossProfit)} tone={sm.grossProfit < 0 ? "bad" : "good"} />
+          <Stat label="Expenses" value={formatCurrency(sm.expenses)} />
+          <Stat label="Net profit" value={formatCurrency(sm.netProfit)} tone={sm.netProfit < 0 ? "bad" : "good"} />
+        </div>
+        <div className="flex justify-end border-t border-slate-100 pt-4">
+          <Button onClick={onClose}>Done</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function Stat({ label, value, tone }: { label: string; value: string; tone?: "good" | "bad" }) {
+  return (
+    <div className="rounded-xl bg-slate-50 px-3 py-2.5">
+      <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">{label}</p>
+      <p className={`mt-0.5 truncate text-sm font-bold tabular-nums ${tone === "bad" ? "text-rose-600" : tone === "good" ? "text-emerald-700" : "text-slate-900"}`}>{value}</p>
+    </div>
+  );
+}
+
+function EndDayForm({ trip, onClose, onSettled }: { trip: RouteTrip; onClose: () => void; onSettled?: (id: string) => void }) {
   const { state, settleTrip } = useErp();
   const productById = new Map(state.products.map((p) => [p.id, p]));
 
-  // Stock per product: loaded today and still on the lorry (not yet sold)
+  // Per product: what was loaded on the lorry (morning + top-ups).
   const groups = React.useMemo(() => {
-    const m = new Map<string, { productId: string; loaded: number; onLorry: number }>();
+    const m = new Map<string, { productId: string; onLorry: number; cost: number }>();
     for (const r of trip.stock) {
-      const g = m.get(r.productId) ?? { productId: r.productId, loaded: 0, onLorry: 0 };
-      g.loaded += r.loadedBottles;
-      g.onLorry += Math.max(0, vanAvailableBottles(r));
+      const g = m.get(r.productId) ?? { productId: r.productId, onLorry: 0, cost: 0 };
+      const avail = Math.max(0, vanAvailableBottles(r));
+      g.onLorry += avail;
+      g.cost += avail * (Number(r.unitCostPerBottle) || 0);
       m.set(r.productId, g);
     }
+    // Stock loaded from old counter bills was marked sold at loading; it is still on the lorry until counted.
+    const billed = new Map<string, number>();
+    for (const o of state.orders)
+      if (o.tripId === trip.id && o.routeId)
+        for (const it of o.items) billed.set(it.productId, (billed.get(it.productId) ?? 0) + it.quantity * (it.bottlesPerUnit ?? 1));
+    for (const [productId, bottles] of billed) {
+      const g = m.get(productId) ?? { productId, onLorry: 0, cost: 0 };
+      const unit = trip.stock.find((r) => r.productId === productId)?.unitCostPerBottle ?? 0;
+      g.onLorry += bottles;
+      g.cost += bottles * (Number(unit) || 0);
+      m.set(productId, g);
+    }
     return Array.from(m.values());
-  }, [trip]);
+  }, [trip, state.orders]);
 
-  const [count, setCount] = React.useState<Record<string, { cs: string; btl: string; dmg: string }>>({});
-  const [cash, setCash] = React.useState("");
-  const [odometer, setOdometer] = React.useState("");
+  const [count, setCount] = React.useState<Record<string, { cs: string; btl: string }>>({});
   const [carryOver, setCarryOver] = React.useState(true);
   const [error, setError] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-
+  const num = (v: string) => Number(v) || 0;
   const lines = groups.map((g) => {
     const p = productById.get(g.productId);
     const bpc = Math.max(1, p?.bottlesPerCase ?? 1);
-    const c = count[g.productId] ?? { cs: "", btl: "", dmg: "" };
-    const back = (Number(c.cs) || 0) * bpc + (Number(c.btl) || 0);
-    const dmg = Number(c.dmg) || 0;
-    const sold = g.onLorry - back - dmg;
-    const value = p
-      ? Math.floor(Math.max(0, sold) / bpc) * unitPriceFor(p, "Case") +
-        (Math.max(0, sold) % bpc) * unitPriceFor(p, "Bottle")
-      : 0;
-    return { g, p, back, dmg, sold, value };
+    const c = count[g.productId] ?? { cs: "", btl: "" };
+    const left = Math.min(g.onLorry, num(c.cs) * bpc + num(c.btl));
+    const sold = g.onLorry - left;
+    const value = p ? Math.floor(sold / bpc) * unitPriceFor(p, "Case") + (sold % bpc) * unitPriceFor(p, "Bottle") : 0;
+    const cogs = g.onLorry > 0 ? (sold * g.cost) / g.onLorry : 0;
+    return { g, p, bpc, c, left, sold, value, cogs };
   });
-  const tooMany = lines.find((l) => l.sold < 0);
+  const totalLoadedCs = lines.reduce((s, l) => s + l.g.onLorry / l.bpc, 0);
+  const totalLeftCs = lines.reduce((s, l) => s + l.left / l.bpc, 0);
+  const totalSoldCs = lines.reduce((s, l) => s + l.sold / l.bpc, 0);
   const salesValue = lines.reduce((s, l) => s + l.value, 0);
-  const expectedCash = trip.summary.expectedCash + salesValue;
-  const cashDiff = cash === "" ? 0 : Number(cash) - expectedCash;
+  const grossProfit = salesValue - lines.reduce((s, l) => s + l.cogs, 0);
+  const expenses = trip.summary.expenses;
+  const netProfit = grossProfit - expenses;
 
-  const set = (pid: string, key: "cs" | "btl" | "dmg", v: string) =>
-    setCount((c) => ({ ...c, [pid]: { ...(c[pid] ?? { cs: "", btl: "", dmg: "" }), [key]: v } }));
+  const setCnt = (pid: string, key: "cs" | "btl", v: string) =>
+    setCount((c) => ({ ...c, [pid]: { ...(c[pid] ?? { cs: "", btl: "" }), [key]: v } }));
 
   const submit = async () => {
-    if (tooMany) return setError(`${tooMany.p?.name}: more came back than was on the lorry.`);
     setBusy(true);
     const res = await settleTrip(trip.id, {
-      products: lines.map((l) => ({
-        productId: l.g.productId,
-        returnedBottles: l.back,
-        damagedBottles: l.dmg,
-      })),
+      products: lines.map((l) => ({ productId: l.g.productId, returnedBottles: l.left, damagedBottles: 0 })),
+      collections: [],
       carryOver,
-      cashHandedIn: cash === "" ? undefined : Number(cash),
-      endMileage: odometer ? Number(odometer) : undefined,
     });
     setBusy(false);
     if (!res.ok) return setError(res.message);
+    onSettled?.(trip.id);
     onClose();
   };
 
@@ -366,80 +440,70 @@ function EndDayForm({ trip, onClose }: { trip: RouteTrip; onClose: () => void })
       open
       onClose={onClose}
       size="xl"
-      title={`End Day · ${trip.vehicleRegistration}`}
-      description="Enter what came back on the lorry. It stays on the lorry for tomorrow (or goes back to the warehouse); the rest is recorded as today's sales. Warehouse/admin confirms this count."
+      title={`End Day & Restock · ${trip.vehicleRegistration}`}
+      description="Enter how many cases are left on the lorry. Everything else was sold, and the net profit is worked out from that."
     >
-      <div className="space-y-4">
+      <div className="space-y-5">
         <ErrorBox message={error} />
 
-        <div className="overflow-x-auto rounded-lg border border-[var(--border)]">
-          <table className="w-full text-sm">
-            <thead className="bg-slate-50 text-xs text-slate-500">
-              <tr>
-                <th className="px-3 py-2 text-left">Product</th>
-                <th className="px-3 py-2 text-right">Taken out</th>
-                <th className="px-3 py-2 text-right">Came back (cases)</th>
-                <th className="px-3 py-2 text-right">+ bottles</th>
-                <th className="px-3 py-2 text-right">Damaged (btl)</th>
-                <th className="px-3 py-2 text-right">Sold</th>
-                <th className="px-3 py-2 text-right">Value</th>
-              </tr>
-            </thead>
-            <tbody>
-              {lines.map(({ g, p, sold, value }) => (
-                <tr key={g.productId} className="border-t border-[var(--border)]">
-                  <td className="px-3 py-2 font-medium">{p?.name ?? "Product"}</td>
-                  <td className="px-3 py-2 text-right tabular-nums text-slate-600">{caseLabel(g.onLorry, p)}</td>
-                  <td className="px-3 py-2"><NumInput className="ml-auto w-20" value={count[g.productId]?.cs ?? ""} onChange={(v) => set(g.productId, "cs", v)} /></td>
-                  <td className="px-3 py-2"><NumInput className="ml-auto w-16" value={count[g.productId]?.btl ?? ""} onChange={(v) => set(g.productId, "btl", v)} /></td>
-                  <td className="px-3 py-2"><NumInput className="ml-auto w-16" value={count[g.productId]?.dmg ?? ""} onChange={(v) => set(g.productId, "dmg", v)} /></td>
-                  <td className={`px-3 py-2 text-right font-semibold tabular-nums ${sold < 0 ? "text-rose-600" : "text-emerald-700"}`}>
-                    {sold < 0 ? "too many" : caseLabel(sold, p)}
-                  </td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(value)}</td>
-                </tr>
-              ))}
-              {lines.length === 0 && (
-                <tr><td colSpan={7} className="px-3 py-6 text-center text-xs text-slate-400">Nothing was loaded.</td></tr>
-              )}
-            </tbody>
-            {lines.length > 0 && (
-              <tfoot>
-                <tr className="border-t border-[var(--border)] bg-slate-50 font-semibold">
-                  <td className="px-3 py-2" colSpan={6}>Today&apos;s sales</td>
-                  <td className="px-3 py-2 text-right tabular-nums">{formatCurrency(salesValue)}</td>
-                </tr>
-              </tfoot>
-            )}
-          </table>
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <Stat label="Loaded" value={`${totalLoadedCs.toFixed(1)} cs`} />
+          <Stat label="Left" value={`${totalLeftCs.toFixed(1)} cs`} />
+          <Stat label="Sold" value={`${totalSoldCs.toFixed(1)} cs`} tone="good" />
+          <Stat label="Sales" value={formatCurrency(salesValue)} />
         </div>
 
-        <label className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-slate-50 px-3 py-2 text-xs text-slate-700">
-          <input type="checkbox" checked={carryOver} onChange={(e) => setCarryOver(e.target.checked)} />
-          Keep leftover good stock on the lorry for the next trip (untick to unload it back to the warehouse)
+        {lines.length === 0 ? (
+          <p className="rounded-xl border border-dashed border-slate-200 px-4 py-8 text-center text-xs text-slate-400">Nothing was loaded on this lorry.</p>
+        ) : (
+          <div className="overflow-hidden rounded-xl border border-slate-200">
+            <div className="hidden grid-cols-[1.8fr_.8fr_1.4fr_.8fr_.9fr] gap-3 bg-slate-50 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500 md:grid">
+              <span>Product</span>
+              <span className="text-right">Loaded</span>
+              <span>Left on lorry</span>
+              <span className="text-right">Sold</span>
+              <span className="text-right">Sales</span>
+            </div>
+            <div className="divide-y divide-slate-100">
+              {lines.map(({ g, p, c, sold, value }) => (
+                <div key={g.productId} className="grid grid-cols-2 items-center gap-3 px-4 py-3 md:grid-cols-[1.8fr_.8fr_1.4fr_.8fr_.9fr]">
+                  <p className="col-span-2 truncate font-semibold text-slate-900 md:col-span-1">{p?.name ?? "Product"}</p>
+                  <p className="text-sm font-bold tabular-nums text-slate-900 md:text-right">
+                    <span className="mr-1 text-[10px] font-medium uppercase text-slate-400 md:hidden">Loaded</span>
+                    {caseLabel(g.onLorry, p)}
+                  </p>
+                  <div className="col-span-2 grid grid-cols-2 gap-2 md:col-span-1">
+                    <NumInput className="w-full" value={c.cs} onChange={(v) => setCnt(g.productId, "cs", v)} />
+                    <NumInput className="w-full" value={c.btl} onChange={(v) => setCnt(g.productId, "btl", v)} />
+                    <p className="-mt-1 text-[10px] text-slate-400">cases</p>
+                    <p className="-mt-1 text-[10px] text-slate-400">bottles</p>
+                  </div>
+                  <p className="text-sm font-semibold tabular-nums text-emerald-700 md:text-right">
+                    <span className="mr-1 text-[10px] font-medium uppercase text-slate-400 md:hidden">Sold</span>
+                    {caseLabel(sold, p)}
+                  </p>
+                  <p className="text-right text-sm tabular-nums text-slate-700">{sold > 0 ? formatCurrency(value) : "—"}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-3 gap-2">
+          <Stat label="Gross profit" value={formatCurrency(grossProfit)} tone={grossProfit < 0 ? "bad" : "good"} />
+          <Stat label="Expenses" value={formatCurrency(expenses)} />
+          <Stat label="Net profit" value={formatCurrency(netProfit)} tone={netProfit < 0 ? "bad" : "good"} />
+        </div>
+
+        <label className="flex items-start gap-2.5 rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-700">
+          <input type="checkbox" className="mt-0.5" checked={carryOver} onChange={(e) => setCarryOver(e.target.checked)} />
+          Keep the leftover stock on the lorry for tomorrow (untick to unload it back to the warehouse)
         </label>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <Label>Cash handed in (optional)</Label>
-            <Input type="number" min={0} step="0.01" value={cash} placeholder={String(expectedCash)} onChange={(e) => setCash(e.target.value)} />
-            <p className="mt-1 text-xs text-slate-500">
-              Expected {formatCurrency(expectedCash)}
-              {cashDiff !== 0 && (
-                <span className={cashDiff < 0 ? "text-rose-600" : "text-amber-600"}> · {cashDiff < 0 ? "short" : "over"} {formatCurrency(Math.abs(cashDiff))}</span>
-              )}
-            </p>
-          </div>
-          <div>
-            <Label>Odometer (optional)</Label>
-            <Input type="number" min={0} value={odometer} onChange={(e) => setOdometer(e.target.value)} placeholder={trip.startMileage != null ? `Start ${trip.startMileage} km` : "km"} />
-          </div>
-        </div>
-
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center justify-between gap-2 border-t border-slate-100 pt-4">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button variant="emerald" onClick={submit} disabled={busy || !!tooMany}>
-            {busy ? "Saving…" : `End Day · Sales ${formatCurrency(salesValue)}`}
+          <Button variant="emerald" onClick={submit} disabled={busy}>
+            {busy ? "Saving…" : `End Day · Net profit ${formatCurrency(netProfit)}`}
           </Button>
         </div>
       </div>
@@ -479,9 +543,22 @@ function TripExpenseForm({ trip, onClose }: { trip: RouteTrip; onClose: () => vo
   };
 
   return (
-    <Modal open onClose={onClose} size="md" title={`Fuel / Expense · ${trip.vehicleRegistration}`}>
+    <Modal open onClose={onClose} size="md" title={`Expenses · ${trip.vehicleRegistration}`}>
       <form onSubmit={submit} className="space-y-4">
         <ErrorBox message={error} />
+        <div className="rounded-lg bg-slate-50 p-2.5 text-xs">
+          <div className="mb-1 flex justify-between font-semibold text-slate-800">
+            <span>Recorded on this trip</span>
+            <span className="tabular-nums">{formatCurrency(trip.summary.expenses)}</span>
+          </div>
+          {Object.entries(trip.summary.expenseBreakdown ?? {}).length === 0 ? (
+            <p className="text-slate-400">No expenses yet.</p>
+          ) : (
+            Object.entries(trip.summary.expenseBreakdown ?? {}).map(([k, v]) => (
+              <div key={k} className="flex justify-between text-slate-600"><span>{k}</span><span className="tabular-nums">{formatCurrency(v)}</span></div>
+            ))
+          )}
+        </div>
         <div className="grid grid-cols-2 gap-3">
           <div>
             <Label>Type</Label>

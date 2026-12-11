@@ -7,6 +7,11 @@ export function vanAvailableBottles(row: VanStockItem): number {
   return row.loadedBottles + row.returnGoodBottles - row.soldBottles;
 }
 
+/** Bottles put on the lorry (loads + good returns), whether or not already sold. */
+export function vanLoadedBottles(row: VanStockItem): number {
+  return row.loadedBottles + row.returnGoodBottles;
+}
+
 export interface VehiclePerformance {
   vehicleId: string;
   registration: string;

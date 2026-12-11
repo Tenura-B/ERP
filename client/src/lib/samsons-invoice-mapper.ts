@@ -8,23 +8,53 @@ import type {
   SalesOrder,
 } from "@/types/erp";
 
+function qtyLabel(quantity: number, unit: string) {
+  return `${quantity} ${unit}${quantity === 1 ? "" : "s"}`;
+}
+
 function mapOrderItemsToDocItems(
   items: SalesInvoice["items"],
   products: Product[]
 ): SamsonsInvoiceData["items"] {
-  return items.map((item) => {
+  const mapped = items.map((item) => {
     const prod = products.find((p) => p.id === item.productId);
     return {
-      description: item.productNameSnapshot ?? prod?.name ?? item.productId,
-      sku: item.productSkuSnapshot ?? prod?.sku,
-      quantityLabel: `${item.quantity} ${item.unit}${item.quantity === 1 ? "" : "s"}`,
-      unitPrice: item.unitPrice,
-      amount:
-        item.quantity * item.unitPrice * (1 - (item.discountPct ?? 0) / 100),
-      discountPct: item.discountPct,
-      isFreeIssue: item.unitPrice === 0,
+      productId: item.productId,
+      free: item.unitPrice === 0,
+      freeLabel: qtyLabel(item.quantity, item.unit),
+      doc: {
+        description: item.productNameSnapshot ?? prod?.name ?? item.productId,
+        sku: item.productSkuSnapshot ?? prod?.sku,
+        quantityLabel: qtyLabel(item.quantity, item.unit),
+        unitPrice: item.unitPrice,
+        amount:
+          item.quantity * item.unitPrice * (1 - (item.discountPct ?? 0) / 100),
+        discountPct: item.discountPct,
+        isFreeIssue: item.unitPrice === 0,
+      } as SamsonsInvoiceData["items"][number],
     };
   });
+
+  // Free bottles print inside the product's own line, e.g. "Coca-Cola 1.5L (+6 Bottles free)",
+  // instead of a separate FREE ISSUE row. A free line with no matching paid line stays as-is.
+  const result: SamsonsInvoiceData["items"] = [];
+  const paidRowByProduct = new Map<string, SamsonsInvoiceData["items"][number]>();
+  for (const m of mapped) {
+    if (!m.free) {
+      result.push(m.doc);
+      if (!paidRowByProduct.has(m.productId)) paidRowByProduct.set(m.productId, m.doc);
+    }
+  }
+  for (const m of mapped) {
+    if (!m.free) continue;
+    const paid = paidRowByProduct.get(m.productId);
+    if (paid) {
+      paid.description = `${paid.description} (+${m.freeLabel} free)`;
+    } else {
+      result.push(m.doc);
+    }
+  }
+  return result;
 }
 
 /** Builds Samsons invoice document data from a finalized SalesInvoice. */

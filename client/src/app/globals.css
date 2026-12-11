@@ -39,11 +39,6 @@ html {
   font-size: 16px;
 }
 
-html,
-body {
-  overflow-x: hidden;
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
@@ -98,13 +93,20 @@ body {
  */
 /* Zero page margin stops the browser printing its own header/footer
    (page title, URL, date); the body padding below restores the margin. */
+/* size:auto = use whatever paper is selected in the printer driver (e.g. the custom
+   "SFA NEW" size) instead of forcing A4, which pushed small bills onto a 2nd sheet. */
 @page {
-  size: A4 portrait;
+  size: auto;
   margin: 0;
 }
 @media print {
+  html,
   body {
-    padding: 10mm 12mm !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  body {
+    padding: 6mm 8mm !important;
   }
 }
 @media print {
@@ -159,6 +161,40 @@ body {
   .invoice-sheet tr {
     page-break-inside: avoid;
     break-inside: avoid;
+  }
+  /* Compact layout: remove the roomy on-screen padding/gaps so a short bill stays on one sheet */
+  .invoice-sheet [class*="px-"] {
+    padding-left: 0 !important;
+    padding-right: 0 !important;
+  }
+  .invoice-sheet [class*="py-"],
+  .invoice-sheet [class*="pt-"],
+  .invoice-sheet [class*="pb-"] {
+    padding-top: 2pt !important;
+    padding-bottom: 2pt !important;
+  }
+  .invoice-sheet [class*="space-y-"] > * + * {
+    margin-top: 4pt !important;
+  }
+  .invoice-sheet [class*="mt-"],
+  .invoice-sheet [class*="my-"] {
+    margin-top: 2pt !important;
+  }
+  .invoice-sheet [class*="mb-"] {
+    margin-bottom: 2pt !important;
+  }
+  .invoice-sheet,
+  .invoice-sheet * {
+    font-size: 9pt !important;
+    line-height: 1.2 !important;
+  }
+  .invoice-sheet .text-2xl,
+  .invoice-sheet .text-3xl {
+    font-size: 14pt !important;
+  }
+  .invoice-sheet {
+    break-after: avoid;
+    page-break-after: avoid;
   }
   /* Header block: ruled box instead of a navy banner */
   .invoice-sheet > div:first-child {

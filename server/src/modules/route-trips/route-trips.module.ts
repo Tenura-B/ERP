@@ -13,6 +13,7 @@ import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
   allocateFefoBatches,
+  applyCustomerPaymentInTx,
   deductVanStockInTx,
   fromCents,
   nextDocNumber,
@@ -67,6 +68,12 @@ const loadSchema = z.object({
   items: z.array(loadItemSchema).min(1),
 });
 
+const loadFromBillsSchema = z.object({
+  routeId: z.string().min(1),
+  /** Manual load: only these bills. Leave out for auto load (all waiting bills). */
+  orderIds: z.array(z.string().min(1)).optional(),
+});
+
 const returnTripSchema = z.object({
   endMileage: z.coerce.number().int().min(0).optional(),
 });
@@ -92,12 +99,13 @@ const vanSaleSchema = z.object({
 });
 
 const vanReturnSchema = z.object({
-  customerId: z.string().min(1),
+  /** Optional: route returns are logged against the generic route customer. */
+  customerId: z.string().optional(),
   productId: z.string().min(1),
   unit: z.enum(UNITS),
   quantity: z.coerce.number().int().min(1),
   condition: z.enum(['Good', 'Damaged', 'Expired']),
-  settlement: z.enum(['Credit Account', 'Cash Refund', 'Free Replacement']),
+  settlement: z.enum(['Credit Account', 'Cash Refund', 'Free Replacement']).default('Free Replacement'),
   /** Free Replacement only: price per bottle the shop originally paid. */
   originalUnitPrice: z.coerce.number().min(0).optional(),
   invoiceNumber: z.string().trim().optional(),
@@ -146,6 +154,23 @@ const settleSchema = z.object({
       }),
     )
     .default([]),
+  /**
+   * Money collected on the route today: cash and cheques from shops, including
+   * previous days' dues. Applied to each shop's oldest unpaid invoices first.
+   */
+  collections: z
+    .array(
+      z.object({
+        customerId: z.string().min(1),
+        method: z.enum(['Cash', 'Cheque']),
+        amount: z.coerce.number().positive('Enter the amount collected'),
+        chequeNumber: z.string().trim().max(40).optional(),
+        bankName: z.string().trim().max(60).optional(),
+        branch: z.string().trim().max(60).optional(),
+        chequeDate: z.string().trim().optional(),
+      }),
+    )
+    .default([]),
   /** Shop the day's sales are billed to; defaults to the walk-in / route customer. */
   customerId: z.string().optional(),
   notes: z.string().trim().optional(),
@@ -183,8 +208,17 @@ export async function computeTripExpectedCashCents(
         select: { amount: true },
       })
     : [];
+  const collected = await tx.customerPayment.findMany({
+    where: {
+      reference: `Trip ${trip.tripNumber} collection`,
+      method: 'Cash',
+      status: { not: 'Reversed' },
+    },
+    select: { amount: true },
+  });
   let cents = toCents(trip.openingCash);
   for (const p of cashPayments) cents += toCents(p.amount);
+  for (const p of collected) cents += toCents(p.amount);
   for (const r of trip.returns) cents -= toCents(r.refundAmount);
   for (const e of trip.expenses) {
     if (e.paymentMethod === 'Cash') cents -= toCents(e.amount);
@@ -395,6 +429,18 @@ export class RouteTripsController {
       }
       return { ok: true, message: `${tripNumber} planned.`, tripId: trip.id };
     });
+  }
+
+  // ── Load the lorry from counter bills (auto = all waiting, manual = chosen) ──
+  @RequirePermissions('trips:write')
+  @Post('load-from-bills')
+  async loadFromBills(
+    @Body({ schema: loadFromBillsSchema }) body: z.infer<typeof loadFromBillsSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction((tx) =>
+      this.pos.loadLorryFromBillsInTx(tx, body.routeId, body.orderIds, actor),
+    );
   }
 
   // ── Issue stock to the lorry (also used for top-ups) ───────────────────
@@ -699,10 +745,31 @@ export class RouteTripsController {
           `Returns can only be taken while on route (now ${trip.status}).`,
         );
       }
-      const customer = await tx.customer.findUnique({
-        where: { id: body.customerId },
-      });
+      const customer = body.customerId
+        ? await tx.customer.findUnique({ where: { id: body.customerId } })
+        : await tx.customer.upsert({
+            where: { code: 'CUS-WALKIN' },
+            update: {},
+            create: {
+              code: 'CUS-WALKIN',
+              name: 'Walk-In Counter Customer',
+              category: 'Walk-In Retail',
+              contactPerson: 'Counter Customer',
+              phone: 'N/A',
+              email: '',
+              billingAddress: 'Warehouse Counter',
+              deliveryAddress: 'Warehouse Counter',
+              paymentTerms: 'Cash',
+              creditLimit: 0,
+              outstandingBalance: 0,
+              creditBalance: 0,
+              customDiscountPct: 0,
+              active: true,
+            },
+          });
       if (!customer) throw new NotFoundException('Customer not found');
+      // Stock loaded from old counter bills was marked sold; it is still on the lorry.
+      await this.restoreBillSoldStock(tx, id);
       const prod = await tx.product.findUnique({ where: { id: body.productId } });
       if (!prod) throw new NotFoundException('Product not found');
 
@@ -893,6 +960,45 @@ export class RouteTripsController {
     });
   }
 
+  /**
+   * Lorry loaded from counter bills (old flow): the bills only decided what to load.
+   * Put their quantities back on the lorry so counts decide what was really sold, and
+   * detach the bills from the trip so they are not counted as trip sales twice.
+   */
+  private async restoreBillSoldStock(tx: PrismaTx, id: string) {
+    const billOrders = await tx.salesOrder.findMany({
+      where: { tripId: id, routeId: { not: null } },
+      include: { items: true },
+    });
+    if (!billOrders.length) return;
+    const billed = new Map<string, number>();
+    for (const o of billOrders)
+      for (const it of o.items)
+        billed.set(it.productId, (billed.get(it.productId) ?? 0) + it.quantity * it.bottlesPerUnit);
+    const stockRows = await tx.vanStockItem.findMany({
+      where: { tripId: id },
+      include: { batch: { select: { expiryDate: true } } },
+      orderBy: { batch: { expiryDate: 'asc' } },
+    });
+    for (const [productId, bottles] of billed) {
+      let left = bottles;
+      for (const r of stockRows.filter((x) => x.productId === productId)) {
+        if (left <= 0) break;
+        const give = Math.min(left, r.soldBottles);
+        if (give <= 0) continue;
+        await tx.vanStockItem.update({
+          where: { id: r.id },
+          data: { soldBottles: { decrement: give } },
+        });
+        left -= give;
+      }
+    }
+    await tx.salesOrder.updateMany({
+      where: { id: { in: billOrders.map((o) => o.id) } },
+      data: { tripId: null },
+    });
+  }
+
   // ── End-of-day settlement: count stock, restock, reconcile cash ────────
   @RequirePermissions('trips:settle')
   @Post(':id/settle')
@@ -938,6 +1044,8 @@ export class RouteTripsController {
       // ── Per-product count: unreturned stock = sold → one invoice for the day ──
       let daySale: { orderNumber: string; invoiceNumber: string; totalAmount: number } | null = null;
       const derivedCounts: z.infer<typeof settleSchema>['items'] = [];
+      await this.restoreBillSoldStock(tx, id);
+      const lorryBillTrip = false;
       if (body.products.length) {
         const before = await tx.vanStockItem.findMany({ where: { tripId: id } });
         const saleItems: { productId: string; unit: 'Case' | 'Bottle'; quantity: number }[] = [];
@@ -954,7 +1062,8 @@ export class RouteTripsController {
             );
           }
           const sold = onLorry - back;
-          if (sold <= 0) continue;
+          // Lorry bills were invoiced at the counter: anything not back is a shortage, not a new sale.
+          if (sold <= 0 || lorryBillTrip) continue;
           const bpc = Math.max(1, prod.bottlesPerCase);
           const cases = Math.floor(sold / bpc);
           const loose = sold % bpc;
@@ -1122,6 +1231,62 @@ export class RouteTripsController {
         data: { resolution: 'Written Off' },
       });
 
+      let chequesCollected = 0;
+      let cashCollected = 0;
+      for (const c of body.collections) {
+        const customer = await tx.customer.findUnique({ where: { id: c.customerId } });
+        if (!customer) throw new NotFoundException('Collection customer not found');
+        if (c.method === 'Cheque') {
+          if (!c.chequeNumber || !c.bankName || !c.chequeDate) {
+            throw new BadRequestException(
+              `Cheque from ${customer.name}: enter cheque number, bank and cheque date.`,
+            );
+          }
+          const dup = await tx.cheque.findFirst({
+            where: { chequeNumber: c.chequeNumber, bankName: c.bankName, status: { not: 'Returned' } },
+          });
+          if (dup) {
+            throw new ConflictException(`Cheque ${c.chequeNumber} (${c.bankName}) is already recorded.`);
+          }
+        }
+        const res = await applyCustomerPaymentInTx(
+          tx,
+          {
+            customerId: customer.id,
+            method: c.method,
+            amount: c.amount,
+            allocations: [],
+            autoAllocate: true,
+            reference:
+              c.method === 'Cash'
+                ? `Trip ${trip.tripNumber} collection`
+                : `CHQ ${c.chequeNumber} · ${c.bankName}`,
+            activityModule: 'Van Sales',
+          },
+          actor,
+        );
+        if (c.method === 'Cheque') {
+          await tx.cheque.create({
+            data: {
+              chequeNumber: c.chequeNumber!,
+              bankName: c.bankName!,
+              branch: c.branch ?? '',
+              chequeDate: c.chequeDate!,
+              receivedDate: todayIso(),
+              amount: fromCents(toCents(c.amount)),
+              customerId: customer.id,
+              paymentId: res.payment.id,
+              routeId: customer.routeId,
+              tripId: id,
+              collectedBy: actor.name,
+            },
+          });
+          chequesCollected += toCents(c.amount);
+        } else {
+          cashCollected += toCents(c.amount);
+        }
+      }
+
       const expectedCashCents = await computeTripExpectedCashCents(tx, id);
       const handedInCents =
         body.cashHandedIn === undefined
@@ -1152,6 +1317,7 @@ export class RouteTripsController {
       return {
         ok: true,
         sale: daySale,
+        collections: { cash: fromCents(cashCollected), cheques: fromCents(chequesCollected) },
         message: `${trip.vehicle.registrationNumber} day closed.${daySale ? ` Sales ${daySale.invoiceNumber}: LKR ${daySale.totalAmount.toLocaleString()}.` : ''} ${body.carryOver ? 'Kept on lorry' : 'Restocked'} ${restocked} ea${shortage ? `, shortage ${shortage} ea` : ''}${varianceCents ? `, cash variance LKR ${fromCents(varianceCents).toLocaleString()}` : ''}.`,
       };
     });

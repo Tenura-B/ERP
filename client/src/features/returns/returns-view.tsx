@@ -25,7 +25,7 @@ export function ReturnsView() {
   const canWrite = hasPermission("returns:write");
 
   const [tab, setTab] = React.useState<
-    "All" | "Customer Return" | "Supplier Return"
+    "All" | "Customer Return" | "Supplier Return" | "Lorry"
   >("All");
   const [modalOpen, setModalOpen] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{
@@ -109,7 +109,9 @@ export function ReturnsView() {
 
   const filtered = React.useMemo(
     () =>
-      state.returns.filter((r) => (tab === "All" ? true : r.kind === tab)),
+      state.returns.filter((r) =>
+        tab === "All" ? true : tab === "Lorry" ? !!r.tripId : r.kind === tab
+      ),
     [state.returns, tab]
   );
 
@@ -156,6 +158,20 @@ export function ReturnsView() {
               {r.quantity} {r.unit}(s)
               {r.reason ? ` · ${r.reason}` : ""}
             </p>
+            {(r.replacementBottles ?? 0) > 0 && (
+              <p className="text-[11px] font-semibold text-emerald-700">
+                Exchanged: {r.replacementBottles} ea replaced free
+                {(r.priceDifference ?? 0) > 0 ? ` · price diff ${formatCurrency(r.priceDifference ?? 0)}` : ""}
+              </p>
+            )}
+            {r.tripId && (() => {
+              const trip = state.routeTrips?.find((t) => t.id === r.tripId);
+              return trip ? (
+                <p className="text-[11px] text-blue-700">
+                  Lorry {trip.vehicleRegistration} · {trip.tripNumber}
+                </p>
+              ) : null;
+            })()}
           </div>
         );
       },
@@ -379,6 +395,7 @@ export function ReturnsView() {
               { id: "All", label: "All Returns", count: state.returns.length },
               { id: "Customer Return", label: "Customer Returns" },
               { id: "Supplier Return", label: "Supplier Returns" },
+              { id: "Lorry", label: "Lorry Returns", count: state.returns.filter((r) => r.tripId).length },
             ]}
           />
           <DataTable

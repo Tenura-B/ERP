@@ -34,6 +34,7 @@ export function InvoicesView() {
   const [tab, setTab] = React.useState<string>("All");
   const [search, setSearch] = React.useState("");
   const [customerFilter, setCustomerFilter] = React.useState("All");
+  const [source, setSource] = React.useState<"Normal" | "Lorry">("Normal");
   const [dateFrom, setDateFrom] = React.useState("");
   const [dateTo, setDateTo] = React.useState("");
   const [previewInv, setPreviewInv] = React.useState<SalesInvoice | null>(null);
@@ -64,9 +65,15 @@ export function InvoicesView() {
     ? Math.max(0, selectedCnInvoice.totalAmount - selectedCnInvoice.paidAmount)
     : 0;
 
+  const sectionInvoices = React.useMemo(() => {
+    const lorryOrders = new Set(state.orders.filter((o) => o.routeId).map((o) => o.id));
+    return state.invoices.filter((inv) => lorryOrders.has(inv.orderId) === (source === "Lorry"));
+  }, [state.invoices, state.orders, source]);
+  const otherCount = state.invoices.length - sectionInvoices.length;
+
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
-    return state.invoices.filter((inv) => {
+    return sectionInvoices.filter((inv) => {
       if (tab !== "All" && tab !== "CreditNotes" && inv.status !== tab) {
         return false;
       }
@@ -85,11 +92,11 @@ export function InvoicesView() {
         custName.toLowerCase().includes(q)
       );
     });
-  }, [state.invoices, state.customers, tab, customerFilter, dateFrom, dateTo, search]);
+  }, [sectionInvoices, state.customers, tab, customerFilter, dateFrom, dateTo, search]);
 
   const activeInvoices = React.useMemo(
-    () => state.invoices.filter((i) => i.status !== "Voided"),
-    [state.invoices]
+    () => sectionInvoices.filter((i) => i.status !== "Voided"),
+    [sectionInvoices]
   );
   const totalBilled = activeInvoices.reduce((s, i) => s + i.totalAmount, 0);
   const totalCollected = activeInvoices.reduce((s, i) => s + i.paidAmount, 0);
@@ -435,11 +442,27 @@ export function InvoicesView() {
         </div>
       )}
 
+      <div className="inline-flex rounded-xl border border-slate-200 bg-white p-1">
+        {(["Normal", "Lorry"] as const).map((k) => {
+          const shown = source === k ? sectionInvoices.length : otherCount;
+          return (
+            <button
+              key={k}
+              type="button"
+              onClick={() => { setSource(k); setTab("All"); }}
+              className={`cursor-pointer rounded-lg px-4 py-2 text-sm font-semibold ${source === k ? "bg-slate-900 text-white" : "text-slate-600 hover:bg-slate-100"}`}
+            >
+              {k === "Lorry" ? "Lorry / Van Invoices" : "Normal Invoices"} <span className="ml-1 opacity-70">{shown}</span>
+            </button>
+          );
+        })}
+      </div>
+
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <KpiCard
           title="Total Invoiced"
           value={formatCurrency(totalBilled)}
-          sublabel={`${state.invoices.length} sales invoices`}
+          sublabel={`${sectionInvoices.length} ${source === "Lorry" ? "lorry" : "normal"} invoices`}
           icon={Receipt}
           tone="navy"
         />
@@ -467,7 +490,7 @@ export function InvoicesView() {
               active={tab}
               onChange={setTab}
               tabs={[
-                { id: "All", label: "All Invoices", count: state.invoices.length },
+                { id: "All", label: "All Invoices", count: sectionInvoices.length },
                 { id: "Unpaid", label: "Unpaid" },
                 { id: "Partially Paid", label: "Partially Paid" },
                 { id: "Overdue", label: "Overdue" },

@@ -581,6 +581,45 @@ export async function applyCustomerPaymentInTx(
  * Shared atomic helper to generate a SalesInvoice for a SalesOrder inside a
  * transaction, automatically applying any linked advance payment and updating AR.
  */
+export interface PaymentTerm {
+  label: string;
+  days: number;
+}
+
+export const DEFAULT_PAYMENT_TERMS: PaymentTerm[] = [
+  { label: 'Cash', days: 0 },
+  { label: 'Net 7', days: 7 },
+  { label: 'Net 15', days: 15 },
+  { label: 'Net 30', days: 30 },
+];
+
+/** Admin-defined payment terms (falls back to the built-in list). */
+export function parsePaymentTerms(
+  settings?: { paymentTermsJson?: string | null } | null,
+): PaymentTerm[] {
+  try {
+    const raw = settings?.paymentTermsJson
+      ? (JSON.parse(settings.paymentTermsJson) as PaymentTerm[])
+      : null;
+    if (Array.isArray(raw) && raw.length) {
+      return raw.filter((t) => t && typeof t.label === 'string');
+    }
+  } catch {
+    /* fall through to defaults */
+  }
+  return DEFAULT_PAYMENT_TERMS;
+}
+
+/** Due-date days for a customer's payment term label. */
+export function resolveTermDays(
+  label: string,
+  settings: { paymentTermsJson?: string | null } | null | undefined,
+  fallbackDays: number,
+): number {
+  const hit = parsePaymentTerms(settings).find((t) => t.label === label);
+  return hit ? hit.days : fallbackDays;
+}
+
 export async function createInvoiceForOrderInTx(
   tx: PrismaTx,
   orderId: string,
@@ -635,16 +674,11 @@ export async function createInvoiceForOrderInTx(
   });
   const defaultDays = settings?.defaultCreditTermDays ?? 15;
 
-  const termDays =
-    order.customer.paymentTerms === 'Net 30'
-      ? 30
-      : order.customer.paymentTerms === 'Net 15'
-        ? 15
-        : order.customer.paymentTerms === 'Net 7'
-          ? 7
-          : order.customer.paymentTerms === 'Cash'
-            ? 0
-            : defaultDays;
+  const termDays = resolveTermDays(
+    order.customer.paymentTerms,
+    settings,
+    defaultDays,
+  );
 
   const year = new Date().getFullYear();
   const invoiceNumber = await nextDocNumber(

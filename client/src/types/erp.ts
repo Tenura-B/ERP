@@ -69,7 +69,7 @@ export interface Supplier {
   phone: string;
   email: string;
   address: string;
-  paymentTerms: "Cash" | "Net 15" | "Net 30";
+  paymentTerms: string;
   outstandingPayable: number;
   active?: boolean;
 }
@@ -145,12 +145,52 @@ export interface Customer {
   email: string;
   billingAddress: string;
   deliveryAddress: string;
-  paymentTerms: "Cash" | "Net 7" | "Net 15" | "Net 30";
+  paymentTerms: string;
   creditLimit: number;
   outstandingBalance: number;
   creditBalance?: number;
   customDiscountPct: number;
   active?: boolean;
+  routeId?: string | null;
+  stopOrder?: number;
+  latitude?: number | null;
+  longitude?: number | null;
+}
+
+export type ChequeStatus = "In Hand" | "Deposited" | "Cleared" | "Returned";
+
+export interface Cheque {
+  id: string;
+  chequeNumber: string;
+  bankName: string;
+  branch: string;
+  chequeDate: string;
+  receivedDate: string;
+  amount: number;
+  customerId: string;
+  paymentId: string | null;
+  routeId: string | null;
+  tripId: string | null;
+  collectedBy: string;
+  status: ChequeStatus;
+  depositedDate: string | null;
+  clearedDate: string | null;
+  returnedDate: string | null;
+  returnReason: string | null;
+  notes: string | null;
+}
+
+export interface RoutePlan {
+  id: string;
+  name: string;
+  fromPlace?: string;
+  toPlace?: string;
+  color: string;
+  dayOfWeek: string;
+  vehicleId: string | null;
+  repName: string;
+  notes: string | null;
+  active: boolean;
 }
 
 export interface OrderLineItem {
@@ -198,6 +238,7 @@ export interface SalesOrder {
   orderType: "Quotation" | "Sales Order";
   channel?: string;
   tripId?: string | null;
+  routeId?: string | null;
   customerId: string;
   orderDate: string;
   deliveryDate: string;
@@ -396,6 +437,9 @@ export interface ReturnRecord {
     | "Returned to Supplier";
   creditAmount: number;
   refundAmount?: number;
+  /** Free replacement bottles handed to the shop (lorry exchange). */
+  replacementBottles?: number;
+  priceDifference?: number;
   creditNoteId?: string | null;
   notes?: string;
 }
@@ -473,6 +517,8 @@ export interface SystemSettings {
   taxId: string;
   taxRatePct?: number;
   defaultCreditTermDays: number;
+  /** Admin-defined payment terms (name + due days). */
+  paymentTerms?: { label: string; days: number }[];
   fefoEnabled: boolean;
   blockOverCreditLimit: boolean;
   lowStockAlertsEnabled: boolean;
@@ -507,6 +553,8 @@ export interface ErpState {
   activeUserId: string;
   salesReps?: { id: string; name: string; role: string }[];
   routeTrips?: RouteTrip[];
+  routePlans?: RoutePlan[];
+  cheques?: Cheque[];
 }
 
 // ─── Van sales / route trips ────────────────────────────────────────────────
@@ -529,6 +577,8 @@ export interface VanStockItem {
   returnGoodBottles: number;
   returnDamagedBottles: number;
   openingBottles?: number;
+  carriedOutBottles?: number;
+  carryClaimed?: boolean;
   countedGoodBottles: number;
   damagedOnVanBottles: number;
   shortageBottles: number;
@@ -546,6 +596,8 @@ export interface RouteTripSummary {
   cogs: number;
   grossProfit: number;
   expenses: number;
+  /** Expenses on this trip by type (Fuel, Maintenance, ...). */
+  expenseBreakdown?: Record<string, number>;
   stockLoss: number;
   netProfit: number;
   expectedCash: number;

@@ -22,6 +22,7 @@ import {
   roundMoney,
   toNumber,
   type PrismaTx,
+  parsePaymentTerms,
 } from '../../common/erp-helpers.js';
 import {
   CurrentUser,
@@ -89,6 +90,15 @@ const settingsSchema = z.object({
   taxId: z.string().trim().default(''),
   taxRatePct: z.coerce.number().min(0).max(50).default(0),
   defaultCreditTermDays: z.coerce.number().int().min(0).default(15),
+  paymentTerms: z
+    .array(
+      z.object({
+        label: z.string().trim().min(1).max(30),
+        days: z.coerce.number().int().min(0).max(365),
+      }),
+    )
+    .min(1)
+    .optional(),
   fefoEnabled: z.boolean(),
   blockOverCreditLimit: z.boolean(),
   lowStockAlertsEnabled: z.boolean(),
@@ -554,8 +564,18 @@ export class AdminController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      const { paymentTerms, ...rest } = body;
+      if (paymentTerms) {
+        const labels = paymentTerms.map((t) => t.label.toLowerCase());
+        if (new Set(labels).size !== labels.length) {
+          throw new BadRequestException('Payment term names must be unique.');
+        }
+      }
       const payload = {
-        ...body,
+        ...rest,
+        ...(paymentTerms
+          ? { paymentTermsJson: JSON.stringify(paymentTerms) }
+          : {}),
         taxRatePct: roundMoney(body.taxRatePct),
         openingCashBalance: roundMoney(body.openingCashBalance),
         openingBankBalance: roundMoney(body.openingBankBalance),
@@ -574,6 +594,7 @@ export class AdminController {
       );
       return {
         ...settings,
+        paymentTerms: parsePaymentTerms(settings),
         taxRatePct: toNumber(settings.taxRatePct),
         openingCashBalance: toNumber(settings.openingCashBalance),
         openingBankBalance: toNumber(settings.openingBankBalance),

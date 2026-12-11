@@ -24,7 +24,7 @@ import {
   getPackagingBottlesPerUnit,
   resolvePackagingUnitPrice,
 } from "@/lib/inventory-helpers";
-import { formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
+import { formatCurrency, formatDate, localTodayIso, termOptions } from "@/lib/utils";
 
 interface OrderFormModalProps {
   open: boolean;
@@ -169,7 +169,7 @@ function OrderFormContent({
   >("Grocery Shop");
   const [newCustAddress, setNewCustAddress] = React.useState("");
   const [newCustTerms, setNewCustTerms] =
-    React.useState<Customer["paymentTerms"]>("Net 15");
+    React.useState<string>("Net 15");
   const [newCustLimit, setNewCustLimit] = React.useState("100000");
   const [creatingCustomer, setCreatingCustomer] = React.useState(false);
 
@@ -546,16 +546,11 @@ function OrderFormContent({
                   <Label>Terms</Label>
                   <Select
                     value={newCustTerms}
-                    onChange={(e) =>
-                      setNewCustTerms(
-                        e.target.value as Customer["paymentTerms"]
-                      )
-                    }
+                    onChange={(e) => setNewCustTerms(e.target.value)}
                   >
-                    <option value="Cash">Cash</option>
-                    <option value="Net 7">Net 7</option>
-                    <option value="Net 15">Net 15</option>
-                    <option value="Net 30">Net 30</option>
+                    {termOptions(state.settings.paymentTerms, newCustTerms).map((t) => (
+                      <option key={t.label} value={t.label}>{t.label}</option>
+                    ))}
                   </Select>
                 </div>
                 <div>

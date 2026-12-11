@@ -12,6 +12,7 @@ import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
+import { RecordsModal } from "./records-modal";
 import {
   formatCurrency,
   formatDate,
@@ -39,6 +40,7 @@ export function VehiclesView() {
   const canWrite = hasPermission("vehicles:write");
 
   const [tab, setTab] = React.useState<"vehicles" | "drivers">("vehicles");
+  const [records, setRecords] = React.useState<{ kind: "vehicle" | "driver"; id: string } | null>(null);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [driverModalOpen, setDriverModalOpen] = React.useState(false);
   const [editingVehicleId, setEditingVehicleId] = React.useState<string | null>(
@@ -191,17 +193,19 @@ export function VehiclesView() {
       key: "actions",
       header: "",
       align: "right",
-      cell: (v) =>
-        canWrite ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => openEditVehicleModal(v)}
-          >
-            <Edit3 className="h-3.5 w-3.5" />
-            Edit
+      cell: (v) => (
+        <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+          <Button size="sm" variant="outline" onClick={() => setRecords({ kind: "vehicle", id: v.id })}>
+            Records
           </Button>
-        ) : null,
+          {canWrite && (
+            <Button size="sm" variant="outline" onClick={() => openEditVehicleModal(v)}>
+              <Edit3 className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -237,17 +241,19 @@ export function VehiclesView() {
       key: "actions",
       header: "",
       align: "right",
-      cell: (d) =>
-        canWrite ? (
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => openEditDriverModal(d)}
-          >
-            <Edit3 className="h-3.5 w-3.5" />
-            Edit
+      cell: (d) => (
+        <div className="flex justify-end gap-1.5" onClick={(e) => e.stopPropagation()}>
+          <Button size="sm" variant="outline" onClick={() => setRecords({ kind: "driver", id: d.id })}>
+            Records
           </Button>
-        ) : null,
+          {canWrite && (
+            <Button size="sm" variant="outline" onClick={() => openEditDriverModal(d)}>
+              <Edit3 className="h-3.5 w-3.5" />
+              Edit
+            </Button>
+          )}
+        </div>
+      ),
     },
   ];
 
@@ -407,17 +413,20 @@ export function VehiclesView() {
               data={state.vehicles}
               columns={vehicleColumns}
               keyExtractor={(v) => v.id}
+              onRowClick={(v) => setRecords({ kind: "vehicle", id: v.id })}
             />
           ) : (
             <DataTable
               data={state.drivers}
               columns={driverColumns}
               keyExtractor={(d) => d.id}
+              onRowClick={(d) => setRecords({ kind: "driver", id: d.id })}
             />
           )}
         </CardContent>
       </Card>
 
+      <RecordsModal kind={records?.kind ?? "vehicle"} id={records?.id ?? null} onClose={() => setRecords(null)} />
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}

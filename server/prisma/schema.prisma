@@ -21,6 +21,8 @@ model SystemSetting {
   taxId                 String
   taxRatePct            Decimal  @default(0) @db.Decimal(5, 2)
   defaultCreditTermDays Int      @default(15)
+  /// JSON [{label, days}] of admin-defined payment terms; null = built-in Cash / Net 7 / Net 15 / Net 30
+  paymentTermsJson      String?  @db.Text
   fefoEnabled           Boolean  @default(true)
   blockOverCreditLimit  Boolean  @default(true)
   lowStockAlertsEnabled Boolean  @default(true)
@@ -289,6 +291,32 @@ model Customer {
   payments           CustomerPayment[]
   deliveryStops      DeliveryStop[]
   customPrices       CustomerProductPrice[]
+  cheques            Cheque[]
+  /// Route plan this outlet belongs to, its visiting order and map pin.
+  routeId            String?
+  stopOrder          Int                    @default(0)
+  latitude           Float?
+  longitude          Float?
+  route              RoutePlan?             @relation(fields: [routeId], references: [id], onDelete: SetNull)
+
+  @@index([routeId, stopOrder])
+}
+
+/// A recurring delivery route: which outlets, in what order, with which lorry and rep.
+model RoutePlan {
+  id        String     @id @default(cuid())
+  name      String     @unique
+  color     String     @default("#163b6b")
+  fromPlace String     @default("")
+  toPlace   String     @default("")
+  /// Monday..Sunday, or empty for any day
+  dayOfWeek String     @default("")
+  vehicleId String?
+  repName   String     @default("")
+  notes     String?    @db.Text
+  active    Boolean    @default(true)
+  createdAt DateTime   @default(now())
+  outlets   Customer[]
 }
 
 model SalesOrder {
@@ -320,6 +348,8 @@ model SalesOrder {
   deliveryAddressSnapshot String?
   idempotencyKey          String?              @unique
   tripId                  String?
+  /// Route plan (lorry) this counter bill is assigned to for loading and day-end
+  routeId                 String?
   createdAt               DateTime             @default(now())
   customer                Customer             @relation(fields: [customerId], references: [id], onDelete: Cascade)
   items                   SalesOrderItem[]
@@ -330,6 +360,7 @@ model SalesOrder {
 
   @@index([customerId, status])
   @@index([tripId])
+  @@index([routeId, orderDate])
   @@index([orderDate])
   @@index([status, orderDate])
 }
@@ -693,4 +724,35 @@ model VanStockItem {
 
   @@unique([tripId, batchId])
   @@index([tripId, productId])
+}
+
+/// A cheque received from an outlet. Recording it posts a customer payment;
+/// a returned (bounced) cheque reverses that payment.
+model Cheque {
+  id            String   @id @default(cuid())
+  chequeNumber  String
+  bankName      String
+  branch        String   @default("")
+  /// Date written on the cheque (may be post-dated)
+  chequeDate    String
+  receivedDate  String
+  amount        Decimal  @db.Decimal(14, 2)
+  customerId    String
+  paymentId     String?  @unique
+  routeId       String?
+  tripId        String?
+  collectedBy   String
+  /// In Hand → Deposited → Cleared | Returned
+  status        String   @default("In Hand")
+  depositedDate String?
+  clearedDate   String?
+  returnedDate  String?
+  returnReason  String?  @db.Text
+  notes         String?  @db.Text
+  createdAt     DateTime @default(now())
+  customer      Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  @@index([status, chequeDate])
+  @@index([customerId])
+  @@index([routeId])
 }

@@ -62,6 +62,8 @@ const emptyErpState: ErpState = {
   returns: [],
   expenses: [],
   routeTrips: [],
+  routePlans: [],
+  cheques: [],
   users: [],
   roles: [],
   invites: [],
@@ -107,6 +109,7 @@ export type SaveProductInput = Omit<Product, "id" | "sku" | "barcode"> & {
 export interface PosCheckoutInput {
   walkInName?: string;
   customerId?: string;
+  routeId?: string;
   paymentMethod: "Cash" | "Card" | "Bank Transfer" | "Online Payment" | "Credit";
   amountTendered?: number;
   cartDiscountType?: "percent" | "amount";
@@ -266,13 +269,6 @@ interface ErpContextValue {
     paymentId: string,
     reason?: string
   ) => Promise<ActionResult>;
-  recordSupplierPayment: (input: {
-    supplierId: string;
-    supplierInvoiceId: string;
-    method: PaymentMethod;
-    amount: number;
-    reference?: string;
-  }) => Promise<ActionResult>;
   createTrip: (input: {
     tripDate: string;
     routeName?: string;
@@ -285,6 +281,7 @@ interface ErpContextValue {
     items?: { productId: string; unit: string; quantity: number }[];
   }) => Promise<ActionResult>;
   createRep: (name: string, email?: string) => Promise<ActionResult>;
+  loadLorryBills: (routeId: string, orderIds?: string[]) => Promise<ActionResult>;
   loadTrip: (
     tripId: string,
     items: { productId: string; unit: string; quantity: number }[]
@@ -315,7 +312,7 @@ interface ErpContextValue {
   vanReturn: (
     tripId: string,
     input: {
-      customerId: string;
+      customerId?: string;
       productId: string;
       unit: string;
       quantity: number;
@@ -352,8 +349,53 @@ interface ErpContextValue {
         returnedBottles: number;
         damagedBottles: number;
       }[];
+      collections?: {
+        customerId: string;
+        method: "Cash" | "Cheque";
+        amount: number;
+        chequeNumber?: string;
+        bankName?: string;
+        branch?: string;
+        chequeDate?: string;
+      }[];
       notes?: string;
     }
+  ) => Promise<ActionResult>;
+  saveRoutePlan: (
+    id: string | null,
+    route: {
+      name: string;
+      fromPlace?: string;
+      toPlace?: string;
+      color: string;
+      dayOfWeek: string;
+      vehicleId: string | null;
+      repName: string;
+      notes?: string | null;
+    }
+  ) => Promise<ActionResult>;
+  deleteRoutePlan: (id: string) => Promise<ActionResult>;
+  recordCheque: (input: {
+    customerId: string;
+    chequeNumber: string;
+    bankName: string;
+    branch?: string;
+    chequeDate: string;
+    amount: number;
+    allocations?: { invoiceId: string; amount: number }[];
+    tripId?: string;
+    notes?: string;
+  }) => Promise<ActionResult>;
+  chequeAction: (
+    id: string,
+    action: "deposit" | "clear" | "return",
+    body?: { date?: string; reason?: string }
+  ) => Promise<ActionResult>;
+  setRouteOutlets: (id: string, customerIds: string[]) => Promise<ActionResult>;
+  setOutletLocation: (
+    customerId: string,
+    latitude: number | null,
+    longitude: number | null
   ) => Promise<ActionResult>;
   addVehicle: (vehicle: Omit<Vehicle, "id">) => Promise<ActionResult>;
   updateVehicle: (
@@ -866,21 +908,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
       "Payment reversed"
     );
 
-  const recordSupplierPayment: ErpContextValue["recordSupplierPayment"] = (
-    input
-  ) =>
-    runMutation(
-      "post",
-      "/payments/supplier",
-      input,
-      "Supplier payment recorded"
-    );
-
   const createTrip: ErpContextValue["createTrip"] = (input) =>
     runMutation("post", "/route-trips", input, "Trip planned");
 
   const createRep: ErpContextValue["createRep"] = (name, email) =>
     runMutation("post", "/route-trips/reps", { name, email: email || undefined }, "Rep registered");
+
+  const loadLorryBills: ErpContextValue["loadLorryBills"] = (routeId, orderIds) =>
+    runMutation("post", "/route-trips/load-from-bills", { routeId, orderIds }, "Lorry loaded");
 
   const loadTrip: ErpContextValue["loadTrip"] = (tripId, items) =>
     runMutation("post", `/route-trips/${tripId}/load`, { items }, "Stock issued");
@@ -899,6 +934,35 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
 
   const settleTrip: ErpContextValue["settleTrip"] = (tripId, input) =>
     runMutation("post", `/route-trips/${tripId}/settle`, input, "Trip settled");
+
+  const saveRoutePlan: ErpContextValue["saveRoutePlan"] = (id, route) =>
+    id
+      ? runMutation("patch", `/route-plans/${id}`, route, "Route updated")
+      : runMutation("post", "/route-plans", route, "Route created");
+
+  const recordCheque: ErpContextValue["recordCheque"] = (input) =>
+    runMutation("post", "/cheques", input, "Cheque recorded");
+
+  const chequeAction: ErpContextValue["chequeAction"] = (id, action, body) =>
+    runMutation("post", `/cheques/${id}/${action}`, body ?? {}, "Cheque updated");
+
+  const deleteRoutePlan: ErpContextValue["deleteRoutePlan"] = (id) =>
+    runMutation("delete", `/route-plans/${id}`, undefined, "Route deleted");
+
+  const setRouteOutlets: ErpContextValue["setRouteOutlets"] = (id, customerIds) =>
+    runMutation("put", `/route-plans/${id}/outlets`, { customerIds }, "Route outlets saved");
+
+  const setOutletLocation: ErpContextValue["setOutletLocation"] = (
+    customerId,
+    latitude,
+    longitude
+  ) =>
+    runMutation(
+      "patch",
+      `/route-plans/outlets/${customerId}/location`,
+      { latitude, longitude },
+      "Location saved"
+    );
 
   const addVehicle: ErpContextValue["addVehicle"] = (vehicle) =>
     runMutation("post", "/vehicles", vehicle, "Vehicle registered");
@@ -1114,15 +1178,21 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         voidInvoice,
         recordCustomerPayment,
         reverseCustomerPayment,
-        recordSupplierPayment,
         createTrip,
         createRep,
+        loadLorryBills,
         loadTrip,
         tripAction,
         vanSale,
         vanReturn,
         addTripExpense,
         settleTrip,
+        saveRoutePlan,
+        deleteRoutePlan,
+        recordCheque,
+        chequeAction,
+        setRouteOutlets,
+        setOutletLocation,
         addVehicle,
         updateVehicle,
         addDriver,

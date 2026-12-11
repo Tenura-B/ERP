@@ -1,0 +1,3 @@
+-- AlterTable
+ALTER TABLE `RoutePlan` ADD COLUMN `fromPlace` VARCHAR(191) NOT NULL DEFAULT '',
+    ADD COLUMN `toPlace` VARCHAR(191) NOT NULL DEFAULT '';

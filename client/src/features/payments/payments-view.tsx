@@ -7,8 +7,6 @@ import type {
   CustomerPayment,
   PaymentMethod,
   SalesInvoice,
-  SupplierInvoice,
-  SupplierPayment,
 } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -29,16 +27,14 @@ export function PaymentsView() {
     hasPermission,
     recordCustomerPayment,
     reverseCustomerPayment,
-    recordSupplierPayment,
   } = useErp();
 
   const canWrite = hasPermission("payments:write");
 
   const [tab, setTab] = React.useState<
-    "customer" | "supplier" | "supplier_due" | "customer_due"
+    "customer" | "customer_due"
   >("customer");
   const [custModalOpen, setCustModalOpen] = React.useState(false);
-  const [supModalOpen, setSupModalOpen] = React.useState(false);
   const [receipt, setReceipt] = React.useState<CustomerPayment | null>(null);
   const [exportingPdf, setExportingPdf] = React.useState(false);
   const [feedback, setFeedback] = React.useState<{
@@ -68,13 +64,6 @@ export function PaymentsView() {
     React.useState<CustomerPayment | null>(null);
   const [reverseReason, setReverseReason] = React.useState("");
 
-  // Supplier Payment Form
-  const [supplierInvId, setSupplierInvId] = React.useState("");
-  const [supMethod, setSupMethod] =
-    React.useState<PaymentMethod>("Bank Transfer");
-  const [supAmount, setSupAmount] = React.useState("");
-  const [supRef, setSupRef] = React.useState("");
-
   // Sorted oldest first (FIFO) and excluding voided/fully-paid invoices
   const openCustomerInvoices = React.useMemo(
     () =>
@@ -90,14 +79,6 @@ export function PaymentsView() {
     [state.invoices, customerId]
   );
 
-  const openSupplierInvoices = React.useMemo(
-    () =>
-      state.supplierInvoices
-        .filter((i) => i.totalAmount > i.paidAmount)
-        .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
-    [state.supplierInvoices]
-  );
-
   const allOpenCustomerInvoices = React.useMemo(
     () =>
       state.invoices
@@ -105,16 +86,6 @@ export function PaymentsView() {
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate)),
     [state.invoices]
   );
-
-  const selectedSupplierInvoice = openSupplierInvoices.find(
-    (i) => i.id === supplierInvId
-  );
-  const maxSupplierPay = selectedSupplierInvoice
-    ? Math.max(
-        0,
-        selectedSupplierInvoice.totalAmount - selectedSupplierInvoice.paidAmount
-      )
-    : 0;
 
   const autoAllocate = (totalPay: number, targetInvoices = openCustomerInvoices) => {
     let rem = Math.max(0, totalPay);
@@ -185,42 +156,6 @@ export function PaymentsView() {
     }
   };
 
-  const handleRecordSupplierPayment = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setFormError(null);
-    if (!selectedSupplierInvoice) {
-      setFormError("Please select an open supplier invoice.");
-      return;
-    }
-    const amt = Number(supAmount) || 0;
-    if (amt <= 0 || amt > maxSupplierPay + 0.01) {
-      setFormError(
-        `Amount must be between LKR 1 and LKR ${maxSupplierPay.toLocaleString()}.`
-      );
-      return;
-    }
-
-    setSubmitting(true);
-    try {
-      const res = await recordSupplierPayment({
-        supplierId: selectedSupplierInvoice.supplierId,
-        supplierInvoiceId: selectedSupplierInvoice.id,
-        method: supMethod,
-        amount: amt,
-        reference: supRef.trim() || undefined,
-      });
-      if (res.ok) {
-        setFeedback(res);
-        setSupModalOpen(false);
-        setSupRef("");
-      } else {
-        setFormError(res.message);
-      }
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   const postedCustomerPayments = state.customerPayments.filter(
     (p) => p.status !== "Reversed" && p.type !== "Refund"
   );
@@ -243,10 +178,6 @@ export function PaymentsView() {
   }, [state.customerPayments, state.customers, methodFilter, statusFilter, search]);
 
   const totalCollected = postedCustomerPayments.reduce(
-    (s, p) => s + p.amount,
-    0
-  );
-  const totalSupplierPaid = state.supplierPayments.reduce(
     (s, p) => s + p.amount,
     0
   );
@@ -349,159 +280,6 @@ export function PaymentsView() {
     },
   ];
 
-  const supplierColumns: ColumnDef<SupplierPayment>[] = [
-    {
-      key: "num",
-      header: "Payment #",
-      sortValue: (p) => p.paymentNumber,
-      cell: (p) => (
-        <span className="font-mono font-semibold text-slate-900">
-          {p.paymentNumber}
-        </span>
-      ),
-    },
-    {
-      key: "sup",
-      header: "Supplier",
-      cell: (p) =>
-        state.suppliers.find((s) => s.id === p.supplierId)?.name ?? p.supplierId,
-    },
-    {
-      key: "inv",
-      header: "Invoice #",
-      cell: (p) => {
-        const inv = state.supplierInvoices.find(
-          (i) => i.id === p.supplierInvoiceId
-        );
-        return (
-          <span className="font-mono text-xs text-slate-700">
-            {inv?.invoiceNumber ?? p.supplierInvoiceId}
-          </span>
-        );
-      },
-    },
-    {
-      key: "date",
-      header: "Date",
-      sortValue: (p) => p.date,
-      cell: (p) => formatDate(p.date),
-    },
-    {
-      key: "method",
-      header: "Method & Ref",
-      cell: (p) => (
-        <div>
-          <StatusBadge status={p.method} />
-          {p.reference && (
-            <p className="mt-0.5 font-mono text-[10px] text-slate-400">
-              {p.reference}
-            </p>
-          )}
-        </div>
-      ),
-    },
-    {
-      key: "amount",
-      header: "Amount Paid",
-      align: "right",
-      sortValue: (p) => p.amount,
-      cell: (p) => (
-        <span className="font-semibold text-slate-900 tabular-nums">
-          {formatCurrency(p.amount)}
-        </span>
-      ),
-    },
-  ];
-
-  const openSupplierBillColumns: ColumnDef<SupplierInvoice>[] = [
-    {
-      key: "inv",
-      header: "Supplier Invoice",
-      sortValue: (i) => i.invoiceNumber,
-      cell: (i) => (
-        <div>
-          <p className="font-mono font-semibold text-slate-900">
-            {i.invoiceNumber}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            Issued {formatDate(i.issueDate)}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: "sup",
-      header: "Supplier",
-      cell: (i) => {
-        const sup = state.suppliers.find((s) => s.id === i.supplierId);
-        return (
-          <div>
-            <p className="font-medium text-slate-900">
-              {sup?.name ?? i.supplierId}
-            </p>
-            <p className="text-[11px] text-slate-400">{sup?.paymentTerms}</p>
-          </div>
-        );
-      },
-    },
-    {
-      key: "dueDate",
-      header: "Due Date",
-      sortValue: (i) => i.dueDate,
-      cell: (i) => formatDate(i.dueDate),
-    },
-    {
-      key: "total",
-      header: "Total / Paid",
-      align: "right",
-      cell: (i) => (
-        <div className="tabular-nums text-right">
-          <p className="text-slate-700">{formatCurrency(i.totalAmount)}</p>
-          <p className="text-[11px] text-slate-400">
-            Paid: {formatCurrency(i.paidAmount)}
-          </p>
-        </div>
-      ),
-    },
-    {
-      key: "dueAmt",
-      header: "Balance Due",
-      align: "right",
-      sortValue: (i) => i.totalAmount - i.paidAmount,
-      cell: (i) => (
-        <span className="font-semibold text-rose-700 tabular-nums">
-          {formatCurrency(Math.max(0, i.totalAmount - i.paidAmount))}
-        </span>
-      ),
-    },
-    {
-      key: "status",
-      header: "Status",
-      cell: (i) => <StatusBadge status={i.status} />,
-    },
-    {
-      key: "actions",
-      header: "",
-      align: "right",
-      cell: (i) =>
-        canWrite ? (
-          <Button
-            size="sm"
-            variant="emerald"
-            onClick={() => {
-              setFormError(null);
-              setSupplierInvId(i.id);
-              setSupAmount(String(Math.max(0, i.totalAmount - i.paidAmount)));
-              setSupRef("");
-              setSupModalOpen(true);
-            }}
-          >
-            Pay Now
-          </Button>
-        ) : null,
-    },
-  ];
-
   const openCustomerBillColumns: ColumnDef<SalesInvoice>[] = [
     {
       key: "inv",
@@ -571,31 +349,14 @@ export function PaymentsView() {
     },
   ];
 
-  const pendingApBalance = openSupplierInvoices.reduce(
-    (s, i) => s + Math.max(0, i.totalAmount - i.paidAmount),
-    0
-  );
-
   return (
     <div className="space-y-5">
       <PageHeader
         title="Payment Management"
-        description="Collect cash and bank payments, allocate receipts FIFO across invoices, and settle supplier balances."
+        description="Collect cash and bank payments, allocate receipts FIFO across invoices."
         actions={
           canWrite ? (
             <>
-              <Button
-                variant="outline"
-                onClick={() => {
-                  setFormError(null);
-                  setSupplierInvId("");
-                  setSupAmount("");
-                  setSupRef("");
-                  setSupModalOpen(true);
-                }}
-              >
-                Pay Supplier
-              </Button>
               <Button
                 onClick={() => {
                   setFormError(null);
@@ -634,7 +395,7 @@ export function PaymentsView() {
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <KpiCard
           title="Customer Collections"
           value={formatCurrency(totalCollected)}
@@ -649,13 +410,6 @@ export function PaymentsView() {
           icon={CreditCard}
           tone="amber"
         />
-        <KpiCard
-          title="Supplier Settlements"
-          value={formatCurrency(totalSupplierPaid)}
-          sublabel={`Pending AP: ${formatCurrency(pendingApBalance)} (${openSupplierInvoices.length} bills)`}
-          icon={CreditCard}
-          tone="navy"
-        />
       </div>
 
       <Card>
@@ -668,16 +422,6 @@ export function PaymentsView() {
                 id: "customer",
                 label: "Customer Collections",
                 count: state.customerPayments.length,
-              },
-              {
-                id: "supplier",
-                label: "Supplier Payments",
-                count: state.supplierPayments.length,
-              },
-              {
-                id: "supplier_due",
-                label: "Open Supplier Bills",
-                count: openSupplierInvoices.length,
               },
               {
                 id: "customer_due",
@@ -770,21 +514,6 @@ export function PaymentsView() {
                 keyExtractor={(p) => p.id}
               />
             </div>
-          )}
-          {tab === "supplier" && (
-            <DataTable
-              data={state.supplierPayments}
-              columns={supplierColumns}
-              keyExtractor={(p) => p.id}
-            />
-          )}
-          {tab === "supplier_due" && (
-            <DataTable
-              data={openSupplierInvoices}
-              columns={openSupplierBillColumns}
-              keyExtractor={(i) => i.id}
-              emptyMessage="All supplier invoices are paid in full."
-            />
           )}
           {tab === "customer_due" && (
             <DataTable
@@ -965,95 +694,6 @@ export function PaymentsView() {
             </Button>
             <Button type="submit" variant="emerald" disabled={submitting}>
               {submitting ? "Saving..." : "Save Receipt & Update AR"}
-            </Button>
-          </div>
-        </form>
-      </Modal>
-
-      {/* Supplier Payment Modal */}
-      <Modal
-        open={supModalOpen}
-        onClose={() => setSupModalOpen(false)}
-        title="Record Supplier Payment"
-      >
-        <form onSubmit={handleRecordSupplierPayment} className="space-y-4">
-          {formError && (
-            <div className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-medium text-rose-800">
-              {formError}
-            </div>
-          )}
-          <div>
-            <Label>Supplier Invoice *</Label>
-            <Select
-              required
-              value={supplierInvId}
-              onChange={(e) => {
-                const id = e.target.value;
-                setSupplierInvId(id);
-                const inv = openSupplierInvoices.find((x) => x.id === id);
-                setSupAmount(
-                  inv
-                    ? String(Math.max(0, inv.totalAmount - inv.paidAmount))
-                    : ""
-                );
-              }}
-            >
-              <option value="">Select open supplier invoice...</option>
-              {openSupplierInvoices.map((i) => {
-                const sup = state.suppliers.find((s) => s.id === i.supplierId);
-                return (
-                  <option key={i.id} value={i.id}>
-                    {i.invoiceNumber} — {sup?.name} (Due{" "}
-                    {formatCurrency(i.totalAmount - i.paidAmount)})
-                  </option>
-                );
-              })}
-            </Select>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <Label>Method</Label>
-              <Select
-                value={supMethod}
-                onChange={(e) => setSupMethod(e.target.value as PaymentMethod)}
-              >
-                <option value="Bank Transfer">Bank Transfer</option>
-                <option value="Cheque">Cheque</option>
-                <option value="Cash">Cash</option>
-              </Select>
-            </div>
-            <div>
-              <Label>Amount (LKR) *</Label>
-              <Input
-                type="number"
-                min={1}
-                max={maxSupplierPay || undefined}
-                step="0.01"
-                required
-                placeholder="Enter amount"
-                value={supAmount}
-                onChange={(e) => setSupAmount(e.target.value)}
-              />
-            </div>
-          </div>
-          <div>
-            <Label>Reference</Label>
-            <Input
-              value={supRef}
-              onChange={(e) => setSupRef(e.target.value)}
-              placeholder="Transfer reference"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setSupModalOpen(false)}
-            >
-              Cancel
-            </Button>
-            <Button type="submit" disabled={submitting}>
-              {submitting ? "Paying..." : "Pay Supplier"}
             </Button>
           </div>
         </form>

@@ -4,6 +4,7 @@ import * as React from "react";
 import { CheckCircle2, RefreshCw, Save, Server } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import { env } from "@/lib/env";
+import { termOptions } from "@/lib/utils";
 import { apiClient } from "@/lib/api-client";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,7 +30,10 @@ export function SettingsView() {
     setSavedNotice(null);
     setSubmitting(true);
     try {
-      const res = await updateSettings(form);
+      const res = await updateSettings({
+        ...form,
+        paymentTerms: form.paymentTerms?.map((t) => ({ ...t, days: Number.isNaN(t.days) ? 0 : t.days })),
+      });
       if (res.ok) {
         setDraft(null);
         setSavedNotice("Saved to MySQL");
@@ -139,6 +143,42 @@ export function SettingsView() {
                       })
                     }
                   />
+                </div>
+                <div className="sm:col-span-2">
+                  <Label>Payment Terms (shown when registering a customer)</Label>
+                  <div className="space-y-2">
+                    {termOptions(form.paymentTerms).map((t, i, all) => (
+                      <div key={i} className="flex items-center gap-2">
+                        <Input
+                          value={t.label}
+                          placeholder="Name e.g. Net 45"
+                          onChange={(e) => setForm({ ...form, paymentTerms: all.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })}
+                        />
+                        <Input
+                          inputMode="numeric"
+                          className="w-28"
+                          value={Number.isNaN(t.days) ? "" : t.days}
+                          onChange={(e) => { const raw = e.target.value.replace(/\D/g, "").slice(0, 3); setForm({ ...form, paymentTerms: all.map((x, j) => (j === i ? { ...x, days: raw === "" ? NaN : parseInt(raw, 10) } : x)) }); }}
+                        />
+                        <span className="text-xs text-slate-500">days</span>
+                        <button
+                          type="button"
+                          disabled={all.length <= 1}
+                          className="cursor-pointer text-xs font-semibold text-rose-600 disabled:opacity-40"
+                          onClick={() => setForm({ ...form, paymentTerms: all.filter((_, j) => j !== i) })}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      className="cursor-pointer text-xs font-semibold text-blue-700"
+                      onClick={() => setForm({ ...form, paymentTerms: [...termOptions(form.paymentTerms), { label: "", days: 30 }] })}
+                    >
+                      + Add payment term
+                    </button>
+                  </div>
                 </div>
                 <div>
                   <Label>Opening Cash Balance ({form.currency})</Label>

@@ -71,6 +71,7 @@ export function PosView() {
   // Counter Cart state
   const [customerId, setCustomerId] = React.useState("");
   const [walkInName, setWalkInName] = React.useState("");
+  const [routeId, setRouteId] = React.useState("");
   const [cart, setCart] = React.useState<CartLine[]>([]);
   const [cartDiscountType, setCartDiscountType] = React.useState<
     "percent" | "amount"
@@ -391,6 +392,7 @@ export function PosView() {
     return {
       customerId: customerId || undefined,
       walkInName: !customerId && walkInName.trim() ? walkInName.trim() : undefined,
+      routeId: routeId || undefined,
       paymentMethod,
       cartDiscountType: billDiscNum > 0 ? cartDiscountType : undefined,
       cartDiscountValue: billDiscNum > 0 ? billDiscNum : undefined,
@@ -415,6 +417,11 @@ export function PosView() {
     setNotes("");
   };
 
+  const selectedRoute = (state.routePlans ?? []).find((rp) => rp.id === routeId);
+  const lorryLabel = selectedRoute
+    ? `${state.vehicles.find((v) => v.id === selectedRoute.vehicleId)?.registrationNumber ?? "—"} · ${selectedRoute.name}`
+    : "";
+
   const handleCheckout = () => {
     setFormError(null);
     setHoldSuccess(null);
@@ -433,10 +440,16 @@ export function PosView() {
       amountTendered !== "" &&
       tenderedNum < cartSummary.grandTotal
     ) {
-      setFormError(
-        `Cash tendered (${formatCurrency(tenderedNum)}) is less than grand total (${formatCurrency(cartSummary.grandTotal)}).`
-      );
-      return;
+      if (!customerId) {
+        setFormError(
+          "Part payment needs a registered customer. Register or select the customer first."
+        );
+        return;
+      }
+      if (tenderedNum <= 0) {
+        setFormError("Enter the amount received, or use Credit for an unpaid sale.");
+        return;
+      }
     }
 
     if (cartSummary.exceedsCap) {
@@ -474,23 +487,32 @@ export function PosView() {
     });
 
     const isCredit = paymentMethod === "Credit";
+    const previewPaid =
+      paymentMethod === "Cash" && amountTendered !== ""
+        ? tenderedNum
+        : cartSummary.grandTotal;
+    const isPartial = !isCredit && previewPaid < cartSummary.grandTotal;
     setReceipt({
       pendingCommit: true,
       invoiceData: {
         documentTitle: "INVOICE PREVIEW",
         refNumber: "Preview (Pending)",
-        orderNumber: "Counter Sale",
+        orderNumber: lorryLabel ? `Lorry ${lorryLabel}` : "Counter Sale",
         issueDate: todayIso,
-        statusLabel: isCredit ? "Credit Sale" : `Paid (${paymentMethod})`,
+        statusLabel: isCredit
+          ? "Credit Sale"
+          : isPartial
+            ? "Partially Paid"
+            : `Paid (${paymentMethod})`,
         billedTo: {
-          name: selectedCustomer?.name ?? (walkInName.trim() || "Walk-In Counter Customer"),
+          name: selectedCustomer?.name ?? (walkInName.trim() || (routeId ? "Route Customer" : "Walk-In Counter Customer")),
           address: selectedCustomer?.billingAddress ?? "Warehouse Counter",
           phone: selectedCustomer?.phone,
           email: selectedCustomer?.email,
         },
         shipTo: {
-          name: selectedCustomer?.name ?? (walkInName.trim() || "Walk-In Counter Customer"),
-          address: selectedCustomer?.deliveryAddress ?? "Counter Pickup",
+          name: selectedCustomer?.name ?? (walkInName.trim() || (routeId ? "Route Customer" : "Walk-In Counter Customer")),
+          address: selectedCustomer?.deliveryAddress ?? (lorryLabel ? `Delivery by lorry ${lorryLabel}` : "Counter Pickup"),
           phone: selectedCustomer?.phone,
         },
         items: invoiceItems,
@@ -501,9 +523,11 @@ export function PosView() {
           cartSummary.taxRatePct > 0
             ? `Tax (${cartSummary.taxRatePct}%)`
             : "Tax",
-        paidAmount: isCredit ? 0 : cartSummary.grandTotal,
+        paidAmount: isCredit ? 0 : Math.min(previewPaid, cartSummary.grandTotal),
         totalAmount: cartSummary.grandTotal,
-        amountDue: isCredit ? cartSummary.grandTotal : 0,
+        amountDue: isCredit
+          ? cartSummary.grandTotal
+          : Math.max(0, cartSummary.grandTotal - previewPaid),
         paymentMethod,
         amountTendered:
           paymentMethod === "Cash" && amountTendered !== ""
@@ -549,8 +573,8 @@ export function PosView() {
         refNumber: res.invoiceNumber || res.orderNumber || receipt.invoiceData.refNumber,
         orderNumber: res.orderNumber ?? receipt.invoiceData.orderNumber,
         totalAmount: finalTotal,
-        paidAmount: isCredit ? 0 : finalTotal,
-        amountDue: isCredit ? finalTotal : 0,
+        paidAmount: isCredit ? 0 : res.paidAmount ?? finalTotal,
+        amountDue: isCredit ? finalTotal : Math.max(0, finalTotal - (res.paidAmount ?? finalTotal)),
         changeDue: res.changeDue ?? receipt.invoiceData.changeDue,
       };
       setReceipt({ pendingCommit: false, invoiceData: finalized });
@@ -1407,12 +1431,34 @@ export function PosView() {
                 )}
 
                 <div>
+                  <Label>Assign to Route / Lorry</Label>
+                  <Select value={routeId} onChange={(e) => setRouteId(e.target.value)}>
+                    <option value="">Counter sale (no route)</option>
+                    {(state.routePlans ?? []).filter((rp) => rp.active).map((rp) => {
+                      const lorry = state.vehicles.find((v) => v.id === rp.vehicleId)?.registrationNumber;
+                      return (
+                        <option key={rp.id} value={rp.id}>
+                          {rp.name}{lorry ? ` · ${lorry}` : ""}
+                        </option>
+                      );
+                    })}
+                  </Select>
+                  {routeId && (
+                    <p className="mt-1 text-[11px] text-blue-700">
+                      Not a bill: these items are loaded onto the lorry now. Sales are counted at End Day from what comes back; leftovers stay on the lorry.
+                    </p>
+                  )}
+                </div>
+
+                <div>
                   <Label>Customer Account</Label>
                   <Select
                     value={customerId}
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setCustomerId(nextId);
+                      const outletRoute = state.customers.find((c) => c.id === nextId)?.routeId;
+                      if (outletRoute) setRouteId(outletRoute);
                       if (!nextId && paymentMethod === "Credit") {
                         setPaymentMethod("Cash");
                       }
@@ -1427,7 +1473,7 @@ export function PosView() {
                       );
                     }}
                   >
-                    <option value="">Walk-In Counter Customer (Cash/Card)</option>
+                    <option value="">{routeId ? "Route Customer (type name below)" : "Walk-In Counter Customer (Cash/Card)"}</option>
                     {selectableCustomers.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} ({c.paymentTerms})
@@ -1781,7 +1827,7 @@ export function PosView() {
                           />
                         </div>
                         <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-right">
-                          <p className="text-[10px] text-slate-500">Change Due</p>
+                          <p className="text-[10px] text-slate-500">{liveChangeDue < 0 ? "Balance Due" : "Change Due"}</p>
                           <p
                             className={`text-sm font-bold tabular-nums ${
                               liveChangeDue < 0
@@ -1789,10 +1835,15 @@ export function PosView() {
                                 : "text-emerald-700"
                             }`}
                           >
-                            {formatCurrency(liveChangeDue)}
+                            {formatCurrency(Math.abs(liveChangeDue))}
                           </p>
                         </div>
                       </div>
+                      {liveChangeDue < 0 && (
+                        <p className="text-[11px] text-amber-700">
+                          Part payment: the balance stays on the customer&apos;s account (registered customers only).
+                        </p>
+                      )}
                       {cartSummary.grandTotal > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           <Button
@@ -1856,8 +1907,8 @@ export function PosView() {
                   >
                     <PackageCheck className="h-4 w-4" />
                     {submitting === "checkout"
-                      ? "Dispatching..."
-                      : "Complete Sale & Dispatch"}
+                      ? routeId ? "Loading..." : "Dispatching..."
+                      : routeId ? "Load onto Lorry" : "Complete Sale & Dispatch"}
                   </Button>
                 </div>
               </CardContent>

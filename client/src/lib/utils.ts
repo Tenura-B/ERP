@@ -83,3 +83,21 @@ export function daysUntil(isoDate: string, referenceIso = ""): number {
   if (!target || !ref) return 999;
   return Math.ceil((target.getTime() - ref.getTime()) / (1000 * 60 * 60 * 24));
 }
+
+export const DEFAULT_PAYMENT_TERMS = [
+  { label: "Cash", days: 0 },
+  { label: "Net 7", days: 7 },
+  { label: "Net 15", days: 15 },
+  { label: "Net 30", days: 30 },
+];
+
+/** Payment terms the admin defined (falls back to the built-in list); keeps a customer's current term selectable. */
+export function termOptions(
+  terms?: { label: string; days: number }[],
+  current?: string
+) {
+  const list = terms?.length ? terms : DEFAULT_PAYMENT_TERMS;
+  return current && !list.some((t) => t.label === current)
+    ? [...list, { label: current, days: 0 }]
+    : list;
+}

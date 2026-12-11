@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   BarChart3,
   Bell,
+  Banknote,
   BookOpen,
   Boxes,
   Calculator,
@@ -21,6 +22,7 @@ import {
   LogOut,
   Menu,
   MapPinned,
+  Route,
   Package,
   Receipt,
   RotateCcw,
@@ -90,6 +92,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Logistics & Fleet",
     items: [
       { label: "Vehicles & Drivers", href: "/vehicles", permission: "vehicles:read", icon: Truck },
+      { label: "Route Plan", href: "/routes", permission: "trips:read", icon: Route },
       { label: "Van Stock", href: "/trips", permission: "trips:read", icon: MapPinned },
     ],
   },
@@ -98,6 +101,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Finance & Analytics",
     items: [
       { label: "Payments", href: "/payments", permission: "payments:read", icon: CreditCard },
+      { label: "Cheques", href: "/cheques", permission: "payments:read", icon: Banknote },
       { label: "Expenses", href: "/expenses", permission: "expenses:read", icon: Wallet, hidden: true },
       { label: "Accounting", href: "/accounting", permission: "accounting:read", icon: Calculator, hidden: true },
       { label: "Reports & Analytics", href: "/reports", permission: "reports:read", icon: BarChart3 },
@@ -575,7 +579,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
   );
 
   return (
-    <div className="flex min-h-screen bg-[var(--background)] text-[var(--foreground)]">
+    <div className="flex h-screen overflow-hidden bg-[var(--background)] text-[var(--foreground)] print:block print:h-auto print:overflow-visible">
       {/* Desktop Sidebar */}
       <aside
         className={cn(
@@ -600,7 +604,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
       )}
 
       {/* Main Content */}
-      <div className="flex flex-1 flex-col min-w-0">
+      <div className="flex flex-1 flex-col min-w-0 h-full overflow-y-auto overflow-x-hidden print:h-auto print:overflow-visible">
         {/* Top Bar */}
         <header className="sticky top-0 z-30 flex h-15 items-center justify-between gap-4 border-b border-[var(--border)] bg-white/95 backdrop-blur-xs px-4 sm:px-6 no-print">
           <div className="flex items-center gap-3 min-w-0">
