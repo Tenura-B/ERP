@@ -204,7 +204,8 @@ export function TripsView() {
                       <StockTable
                         head={["Product", "Loaded", "Left"]}
                         rows={Array.from(stockLines.entries()).map(([pid, b]) => ({
-                          name: productById.get(pid)?.name ?? "Product",
+                          key: pid,
+                          name: productLabel(productById.get(pid)),
                           cells: [caseLabel(b.loaded, productById.get(pid)), caseLabel(b.left, productById.get(pid))],
                         }))}
                         empty="Nothing loaded yet."
@@ -225,7 +226,8 @@ export function TripsView() {
                       <StockTable
                         head={["Left on the lorry", "Qty"]}
                         rows={Array.from(lastLeft.entries()).map(([pid, b]) => ({
-                          name: productById.get(pid)?.name ?? "Product",
+                          key: pid,
+                          name: productLabel(productById.get(pid)),
                           cells: [caseLabel(b, productById.get(pid))],
                         }))}
                         empty="Nothing left."
@@ -387,7 +389,12 @@ function MiniStat({ label, value, tone }: { label: string; value: string; tone?:
   );
 }
 
-function StockTable({ head, rows, empty }: { head: string[]; rows: { name: string; cells: string[] }[]; empty: string }) {
+function productLabel(p?: { name: string; variant?: string }): string {
+  if (!p) return "Product";
+  return p.variant ? `${p.name} ${p.variant}` : p.name;
+}
+
+function StockTable({ head, rows, empty }: { head: string[]; rows: { key: string; name: string; cells: string[] }[]; empty: string }) {
   const cols = head.length === 3 ? "grid-cols-[1.6fr_1fr_1fr]" : "grid-cols-[1.6fr_1fr]";
   return (
     <div className="overflow-hidden rounded-xl border border-slate-200 text-xs">
@@ -401,7 +408,7 @@ function StockTable({ head, rows, empty }: { head: string[]; rows: { name: strin
       ) : (
         <div className="divide-y divide-slate-100">
           {rows.map((r) => (
-            <div key={r.name} className={`grid ${cols} gap-2 px-3 py-2 tabular-nums`}>
+            <div key={r.key} className={`grid ${cols} gap-2 px-3 py-2 tabular-nums`}>
               <span className="truncate font-medium text-slate-800">{r.name}</span>
               {r.cells.map((c, i) => (
                 <span key={i} className="text-right font-semibold text-slate-900">{c}</span>

@@ -15,6 +15,10 @@ export const metadata: Metadata = {
   title: `${env.appName} — Beverage Distribution ERP`,
   description:
     "Wholesale beverage distribution ERP for inventory, sales orders, deliveries, invoicing, and accounting.",
+  icons: {
+    icon: [{ url: "/images/favicon.jpg", type: "image/jpeg" }],
+    apple: "/images/favicon.jpg",
+  },
 };
 
 export default function RootLayout({
