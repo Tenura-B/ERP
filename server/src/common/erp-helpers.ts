@@ -203,7 +203,41 @@ interface LockedBatchRow {
 }
 
 /**
+ * Net bottles each batch still holds in reserve for one document (order /
+ * held bill), read from its ORDER_RESERVATION and RESERVATION_RELEASE stock
+ * movements. Sign is ignored because orders log reservations as positive and
+ * POS holds log them as negative.
+ */
+async function reservedBatchesForReference(
+  tx: PrismaTx,
+  productId: string,
+  reference: string,
+): Promise<Map<string, number>> {
+  const movements = await tx.stockMovement.findMany({
+    where: {
+      productId,
+      reference,
+      batchId: { not: null },
+      type: { in: ['ORDER_RESERVATION', 'RESERVATION_RELEASE'] },
+    },
+    select: { batchId: true, type: true, quantityBottles: true },
+  });
+  const net = new Map<string, number>();
+  for (const m of movements) {
+    const qty = Math.abs(m.quantityBottles);
+    const delta = m.type === 'ORDER_RESERVATION' ? qty : -qty;
+    net.set(m.batchId!, (net.get(m.batchId!) ?? 0) + delta);
+  }
+  return net;
+}
+
+/**
  * FEFO / FIFO batch stock allocator using FOR UPDATE row locking inside a transaction.
+ *
+ * For 'release' and 'deduct_with_release', pass `reference` (the order number
+ * that made the reservation). The batches that reference actually reserved are
+ * used first, so other orders' reservations are left alone. Any remainder not
+ * covered by the ledger (legacy data) falls back to plain FEFO.
  */
 export async function allocateFefoBatches(
   tx: PrismaTx,
@@ -214,6 +248,7 @@ export async function allocateFefoBatches(
     strict?: boolean;
     useFefo?: boolean;
     excludeQuarantine?: boolean;
+    reference?: string;
   },
 ): Promise<BatchAllocation[]> {
   if (bottles <= 0) return [];
@@ -230,74 +265,81 @@ export async function allocateFefoBatches(
   const excludeQuarantine = options?.excludeQuarantine ?? mode !== 'release';
   const strict = options?.strict ?? true;
 
-  const eligible = lockedBatches
-    .filter((b) => {
-      if (excludeQuarantine && Boolean(Number(b.quarantined))) {
-        return false;
-      }
-      return mode === 'release' ? b.reservedBottles > 0 : b.onHandBottles > 0;
-    })
-    .sort((a, b) =>
-      useFefo
-        ? a.expiryDate.localeCompare(b.expiryDate)
-        : a.receivedDate.localeCompare(b.receivedDate),
-    );
-
+  const sorted = [...lockedBatches].sort((a, b) =>
+    useFefo
+      ? a.expiryDate.localeCompare(b.expiryDate)
+      : a.receivedDate.localeCompare(b.receivedDate),
+  );
+  // Mutable working copy so several passes see each other's changes.
+  const state = new Map(
+    sorted.map((b) => [
+      b.id,
+      { onHand: b.onHandBottles, reserved: b.reservedBottles, changed: false },
+    ]),
+  );
+  const taken = new Map<string, number>();
   let remaining = bottles;
-  const allocations: BatchAllocation[] = [];
 
-  for (const batch of eligible) {
+  const take = (batchId: string, qty: number, onHandDelta: number, reservedDelta: number) => {
+    const s = state.get(batchId)!;
+    s.onHand += onHandDelta * qty;
+    s.reserved = Math.max(0, s.reserved + reservedDelta * qty);
+    s.changed = true;
+    taken.set(batchId, (taken.get(batchId) ?? 0) + qty);
+    remaining -= qty;
+  };
+  const isQuarantined = (b: LockedBatchRow) => Boolean(Number(b.quarantined));
+
+  // Pass 1: consume this document's own reservations, exactly where they sit.
+  if (
+    options?.reference &&
+    (mode === 'release' || mode === 'deduct_with_release')
+  ) {
+    const own = await reservedBatchesForReference(tx, productId, options.reference);
+    for (const b of sorted) {
+      if (remaining <= 0) break;
+      const mine = own.get(b.id) ?? 0;
+      if (mine <= 0) continue;
+      const s = state.get(b.id)!;
+      if (mode === 'release') {
+        const qty = Math.min(mine, s.reserved, remaining);
+        if (qty > 0) take(b.id, qty, 0, -1);
+      } else {
+        // Quarantine after reserving doesn't block the order that already holds it.
+        const qty = Math.min(mine, s.reserved, s.onHand, remaining);
+        if (qty > 0) take(b.id, qty, -1, -1);
+      }
+    }
+  }
+
+  // Pass 2: generic FEFO for whatever is left.
+  const eligible = sorted.filter((b) => !(excludeQuarantine && isQuarantined(b)));
+  if (mode === 'deduct_with_release' && options?.reference) {
+    // Ledger didn't cover it: prefer free stock before touching others' reservations.
+    for (const b of eligible) {
+      if (remaining <= 0) break;
+      const s = state.get(b.id)!;
+      const qty = Math.min(Math.max(0, s.onHand - s.reserved), remaining);
+      if (qty > 0) take(b.id, qty, -1, 0);
+    }
+  }
+  for (const b of eligible) {
     if (remaining <= 0) break;
-
+    const s = state.get(b.id)!;
+    let qty = 0;
     if (mode === 'reserve') {
-      const avail = Math.max(0, batch.onHandBottles - batch.reservedBottles);
-      const take = Math.min(avail, remaining);
-      if (take > 0) {
-        await tx.inventoryBatch.update({
-          where: { id: batch.id },
-          data: { reservedBottles: batch.reservedBottles + take },
-        });
-        allocations.push({ batchId: batch.id, bottles: take });
-        remaining -= take;
-      }
+      qty = Math.min(Math.max(0, s.onHand - s.reserved), remaining);
+      if (qty > 0) take(b.id, qty, 0, 1);
     } else if (mode === 'release') {
-      const take = Math.min(batch.reservedBottles, remaining);
-      if (take > 0) {
-        await tx.inventoryBatch.update({
-          where: { id: batch.id },
-          data: { reservedBottles: batch.reservedBottles - take },
-        });
-        allocations.push({ batchId: batch.id, bottles: take });
-        remaining -= take;
-      }
+      qty = Math.min(s.reserved, remaining);
+      if (qty > 0) take(b.id, qty, 0, -1);
     } else if (mode === 'deduct_with_release') {
-      const take = Math.min(batch.onHandBottles, remaining);
-      if (take > 0) {
-        await tx.inventoryBatch.update({
-          where: { id: batch.id },
-          data: {
-            onHandBottles: batch.onHandBottles - take,
-            reservedBottles: Math.max(0, batch.reservedBottles - take),
-          },
-        });
-        allocations.push({ batchId: batch.id, bottles: take });
-        remaining -= take;
-      }
+      qty = Math.min(s.onHand, remaining);
+      if (qty > 0) take(b.id, qty, -1, -1);
     } else {
       // Direct deduction must never consume stock already reserved for other orders
-      const unreserved = Math.max(
-        0,
-        batch.onHandBottles - batch.reservedBottles,
-      );
-      const take = Math.min(unreserved, remaining);
-      if (take > 0) {
-        await tx.inventoryBatch.update({
-          where: { id: batch.id },
-          data: { onHandBottles: batch.onHandBottles - take },
-        });
-        allocations.push({ batchId: batch.id, bottles: take });
-        remaining -= take;
-      }
+      qty = Math.min(Math.max(0, s.onHand - s.reserved), remaining);
+      if (qty > 0) take(b.id, qty, -1, 0);
     }
   }
 
@@ -307,6 +349,16 @@ export async function allocateFefoBatches(
     );
   }
 
+  const allocations: BatchAllocation[] = [];
+  for (const b of sorted) {
+    const s = state.get(b.id)!;
+    if (!s.changed) continue;
+    await tx.inventoryBatch.update({
+      where: { id: b.id },
+      data: { onHandBottles: s.onHand, reservedBottles: s.reserved },
+    });
+    allocations.push({ batchId: b.id, bottles: taken.get(b.id)! });
+  }
   return allocations;
 }
 

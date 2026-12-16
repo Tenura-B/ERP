@@ -58,6 +58,7 @@ const PERMISSION_GROUPS: {
       { key: "products:write", label: "Manage Products" },
       { key: "inventory:read", label: "View Inventory" },
       { key: "inventory:write", label: "Adjust Stock" },
+      { key: "inventory:manual_deduct", label: "Manual Stock Deduction (no reason code)" },
       { key: "purchases:read", label: "View Purchases" },
       { key: "purchases:write", label: "Create POs & Receive GRNs" },
       { key: "returns:read", label: "View Returns" },

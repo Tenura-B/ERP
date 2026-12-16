@@ -9,6 +9,7 @@ import {
   CalendarX,
   ClipboardCheck,
   Loader2,
+  MinusCircle,
   PackagePlus,
 } from "lucide-react";
 import type { InventoryBatch, Product } from "@/types/erp";
@@ -23,7 +24,8 @@ type AdjustType =
   | "ADJUSTMENT"
   | "PURCHASE_RECEIPT"
   | "DAMAGED_WRITEOFF"
-  | "EXPIRED_WRITEOFF";
+  | "EXPIRED_WRITEOFF"
+  | "MANUAL_DEDUCTION";
 
 const ACTION_OPTIONS: {
   id: AdjustType;
@@ -60,6 +62,13 @@ const ACTION_OPTIONS: {
     icon: CalendarX,
     toneClass: "text-rose-700",
   },
+  {
+    id: "MANUAL_DEDUCTION",
+    label: "Manual Deduction",
+    desc: "Admin: remove stock for any other reason",
+    icon: MinusCircle,
+    toneClass: "text-slate-700",
+  },
 ];
 
 const CYCLE_COUNT_NOTE = "Physical warehouse cycle count variance";
@@ -82,6 +91,10 @@ const QUICK_NOTES: Record<AdjustType, string[]> = {
     "Batch exceeded sell-by / expiry date",
     "FEFO shelf-life quarantine clearance",
   ],
+  MANUAL_DEDUCTION: [
+    "Internal use / staff consumption",
+    "Correction of a wrong stock entry",
+  ],
 };
 
 interface StockAdjustmentModalProps {
@@ -90,6 +103,8 @@ interface StockAdjustmentModalProps {
   initialBatchId?: string;
   products: Product[];
   batches: InventoryBatch[];
+  /** Admin or inventory:manual_deduct: shows the Manual Deduction option. */
+  canManualDeduct?: boolean;
   getProductStock: (productId: string) => ProductStockSummary;
   onClose: () => void;
   onSubmit: (input: {
@@ -258,12 +273,16 @@ function MovementResult({
     ? { box: "border-emerald-200 bg-emerald-50/60", chip: "bg-emerald-100 text-emerald-800", text: "text-emerald-700" }
     : actionType === "DAMAGED_WRITEOFF"
       ? { box: "border-amber-200 bg-amber-50/60", chip: "bg-amber-100 text-amber-800", text: "text-amber-700" }
-      : { box: "border-rose-200 bg-rose-50/60", chip: "bg-rose-100 text-rose-800", text: "text-rose-700" };
+      : actionType === "MANUAL_DEDUCTION"
+        ? { box: "border-slate-300 bg-slate-50", chip: "bg-slate-200 text-slate-800", text: "text-slate-700" }
+        : { box: "border-rose-200 bg-rose-50/60", chip: "bg-rose-100 text-rose-800", text: "text-rose-700" };
   const verdict = isReceive
     ? `Adding ${formatNumber(abs)} ea`
     : actionType === "DAMAGED_WRITEOFF"
       ? `Writing off ${formatNumber(abs)} ea as damaged`
-      : `Writing off ${formatNumber(abs)} ea as expired`;
+      : actionType === "MANUAL_DEDUCTION"
+        ? `Deducting ${formatNumber(abs)} ea`
+        : `Writing off ${formatNumber(abs)} ea as expired`;
   const cols = [
     { label: batch ? "Batch now" : "New batch", value: now, cls: "text-slate-900", split: true },
     { label: "Change", value: delta, cls: tone.text, signed: true },
@@ -334,6 +353,7 @@ export function StockAdjustmentModal({
   initialBatchId = "",
   products,
   batches,
+  canManualDeduct = false,
   getProductStock,
   onClose,
   onSubmit,
@@ -354,6 +374,7 @@ export function StockAdjustmentModal({
           initialBatchId={initialBatchId}
           products={products}
           batches={batches}
+          canManualDeduct={canManualDeduct}
           getProductStock={getProductStock}
           onClose={onClose}
           onSubmit={onSubmit}
@@ -369,6 +390,7 @@ function StockAdjustmentContent({
   initialBatchId = "",
   products,
   batches,
+  canManualDeduct = false,
   getProductStock,
   onClose,
   onSubmit,
@@ -526,8 +548,15 @@ function StockAdjustmentContent({
         <Label className="text-xs font-semibold uppercase tracking-wider text-slate-600">
           1. What do you want to do?
         </Label>
-        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          {ACTION_OPTIONS.map((opt) => {
+        <div
+          className={cn(
+            "grid grid-cols-1 gap-2 sm:grid-cols-2",
+            canManualDeduct ? "lg:grid-cols-5" : "lg:grid-cols-4"
+          )}
+        >
+          {ACTION_OPTIONS.filter(
+            (opt) => opt.id !== "MANUAL_DEDUCTION" || canManualDeduct
+          ).map((opt) => {
             const Icon = opt.icon;
             const active = actionType === opt.id;
             return (
@@ -581,7 +610,7 @@ function StockAdjustmentContent({
               <option value="">Select beverage product...</option>
               {products.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name} ({p.brand} · {p.bottlesPerCase} ea/cs)
+                  {p.name}{p.variant ? ` ${p.variant}` : ""} ({p.brand} · {p.sku} · {p.bottlesPerCase} ea/cs)
                 </option>
               ))}
             </Select>
@@ -612,7 +641,9 @@ function StockAdjustmentContent({
                     ? "+ Create New Batch"
                     : isCycleCount
                       ? "Select batch to count..."
-                      : "Select batch to write off from..."}
+                      : actionType === "MANUAL_DEDUCTION"
+                        ? "Select batch to deduct from..."
+                        : "Select batch to write off from..."}
               </option>
               {productBatches.map((b) => {
                 const avail = Math.max(0, b.onHandBottles - b.reservedBottles);
@@ -622,12 +653,14 @@ function StockAdjustmentContent({
                     value={b.id}
                     disabled={
                       (actionType === "DAMAGED_WRITEOFF" ||
-                        actionType === "EXPIRED_WRITEOFF") &&
+                        actionType === "EXPIRED_WRITEOFF" ||
+                        actionType === "MANUAL_DEDUCTION") &&
                       avail <= 0
                     }
                   >
                     {b.batchNumber} · Exp {b.expiryDate} ·{" "}
-                    {b.onHandBottles} ea on hand ({avail} avail)
+                    {splitLabel(b.onHandBottles, bottlesPerCase)} on hand (
+                    {b.onHandBottles} ea) · {splitLabel(avail, bottlesPerCase)} avail
                   </option>
                 );
               })}
@@ -646,10 +679,20 @@ function StockAdjustmentContent({
                 <span className="font-mono">{selectedBatch.expiryDate}</span>
               </span>
               <span className="font-mono text-slate-700">
-                On Hand: <strong>{selectedBatch.onHandBottles}</strong> ·
-                Reserved: <strong>{selectedBatch.reservedBottles}</strong> ·
-                Unreserved:{" "}
-                <strong className="text-emerald-700">{batchAvailable}</strong>
+                On Hand:{" "}
+                <strong>
+                  {splitLabel(selectedBatch.onHandBottles, bottlesPerCase)} (
+                  {selectedBatch.onHandBottles} ea)
+                </strong>{" "}
+                · Reserved:{" "}
+                <strong>
+                  {splitLabel(selectedBatch.reservedBottles, bottlesPerCase)} (
+                  {selectedBatch.reservedBottles} ea)
+                </strong>{" "}
+                · Unreserved:{" "}
+                <strong className="text-emerald-700">
+                  {splitLabel(batchAvailable, bottlesPerCase)} ({batchAvailable} ea)
+                </strong>
               </span>
             </div>
           ) : (
@@ -824,7 +867,9 @@ function StockAdjustmentContent({
                     ? `Write Off Damaged (−${formatNumber(-signedDelta)} ea)`
                     : actionType === "EXPIRED_WRITEOFF"
                       ? `Write Off Expired (−${formatNumber(-signedDelta)} ea)`
-                      : "Post Stock Movement"
+                      : actionType === "MANUAL_DEDUCTION"
+                        ? `Deduct Stock (−${formatNumber(-signedDelta)} ea)`
+                        : "Post Stock Movement"
                 : "Post Stock Movement"}
         </Button>
       </div>

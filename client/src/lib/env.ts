@@ -13,9 +13,4 @@ export const env = {
     process.env.NEXT_PUBLIC_API_URL ??
     "http://localhost:5000/api"
   ).replace(/\/+$/, ""),
-  devLoginEnabled:
-    process.env.NODE_ENV === "development" &&
-    process.env.NEXT_PUBLIC_DEV_LOGIN === "true",
-  devLoginPassword:
-    process.env.NEXT_PUBLIC_DEV_LOGIN_PASSWORD ?? "DevPass123!",
 } as const;

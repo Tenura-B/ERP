@@ -3,6 +3,7 @@
 import * as React from "react";
 import { Handshake, Mail, MapPin, Phone } from "lucide-react";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { DotMatrixInvoiceSheet } from "./dot-matrix-invoice-sheet";
 
 export const SAMSONS_AGENCY_INFO = {
   brandTitle: "SAMSON DISTRIBUTING AGENCY",
@@ -104,7 +105,9 @@ export function SamsonsInvoiceDocument({
     (data.amountDue > 0 || !data.paymentMethod);
 
   return (
-    <div className="invoice-sheet relative overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-900 shadow-xs print:rounded-none print:border-0 print:shadow-none">
+    <>
+    <DotMatrixInvoiceSheet data={data} />
+    <div className="invoice-sheet print:hidden relative overflow-hidden rounded-lg border border-slate-200 bg-white text-slate-900 shadow-xs print:rounded-none print:border-0 print:shadow-none">
       {/* Header: centred agency name, centred contact line, then document meta */}
       <div className="relative overflow-hidden bg-[#132f55] px-6 py-5 text-white">
         {/* Decorative diagonal gold stripes (screen only) */}
@@ -461,5 +464,6 @@ export function SamsonsInvoiceDocument({
         </div>
       </div>
     </div>
+    </>
   );
 }

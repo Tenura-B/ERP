@@ -95,8 +95,15 @@ body {
    (page title, URL, date); the body padding below restores the margin. */
 /* size:auto = use whatever paper is selected in the printer driver (e.g. the custom
    "SFA NEW" size) instead of forcing A4, which pushed small bills onto a 2nd sheet. */
+/* Epson LQ-310 + "SFA NEW" tractor form: 9.5in x 5.5in. Forcing the exact form size
+   stops the browser laying the bill out on A4/Letter, which made the printer feed
+   two forms for a one-line bill. */
 @page {
   size: auto;
+  margin: 0;
+}
+@page sfa-form {
+  size: 9.5in 5.5in;
   margin: 0;
 }
 @media print {
@@ -200,5 +207,115 @@ body {
   .invoice-sheet > div:first-child {
     border-bottom: 1pt solid #000 !important;
     padding: 0 0 6pt 0 !important;
+  }
+}
+
+/* ---- Dot-matrix invoice (SFA NEW form), see dot-matrix-invoice-sheet.tsx ---- */
+.dm-print-root {
+  display: none;
+}
+@media print {
+  /* When a bill is on screen, print only the bill: nothing else from page or modal. */
+  body:has(> .dm-print-root) > *:not(.dm-print-root) {
+    display: none !important;
+  }
+  body:has(> .dm-print-root) {
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #fff !important;
+  }
+  body.printing-modal > .dm-print-root,
+  body > .dm-print-root {
+    display: block !important;
+    page: sfa-form;
+  }
+  .dm-sheet {
+    box-sizing: border-box;
+    width: 9.5in;
+    /* Tractor strips ~0.5in each side; keep text inside the printable band. */
+    padding: 0.3in 0.65in 0.2in 0.65in;
+    font-family: "Courier New", Courier, monospace;
+    font-size: 9pt;
+    line-height: 1.25;
+    color: #000;
+  }
+  .dm-sheet * {
+    color: #000 !important;
+    background: none !important;
+  }
+  .dm-brand {
+    display: flex;
+    justify-content: space-between;
+    gap: 8pt;
+    font-size: 8pt;
+  }
+  .dm-title {
+    text-align: center;
+    font-weight: 700;
+    font-size: 10pt;
+    margin: 2pt 0 3pt;
+  }
+  .dm-head {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 12pt;
+  }
+  .dm-kv,
+  .dm-sum {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    column-gap: 4pt;
+    align-content: start;
+  }
+  .dm-val {
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+  .dm-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 4pt;
+    font-size: 8.5pt;
+  }
+  .dm-table th {
+    border: 0.75pt solid #000;
+    padding: 1pt 3pt;
+    font-size: 7.5pt;
+    font-weight: 700;
+  }
+  .dm-table td {
+    padding: 1pt 3pt;
+    vertical-align: top;
+  }
+  .dm-table tr {
+    break-inside: avoid;
+  }
+  .dm-table thead {
+    display: table-header-group;
+  }
+  .dm-table .c {
+    text-align: center;
+  }
+  .dm-table .r {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .dm-total td {
+    font-weight: 700;
+    border-top: 0.75pt solid #000;
+    border-bottom: 0.75pt solid #000;
+  }
+  .dm-sum {
+    width: 50%;
+    margin: 4pt 0 0 auto;
+  }
+  .dm-sum .dm-val {
+    text-align: right;
+  }
+  .dm-sign {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 22pt;
+    break-inside: avoid;
   }
 }

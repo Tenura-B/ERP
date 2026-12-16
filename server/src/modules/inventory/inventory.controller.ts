@@ -14,6 +14,7 @@ const adjustSchema = z.object({
     'ADJUSTMENT',
     'DAMAGED_WRITEOFF',
     'EXPIRED_WRITEOFF',
+    'MANUAL_DEDUCTION',
     'PURCHASE_RECEIPT',
   ]),
   deltaBottles: z.coerce

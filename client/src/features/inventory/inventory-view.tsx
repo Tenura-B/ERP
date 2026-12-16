@@ -46,15 +46,20 @@ type InventoryTab = "stock" | "batches" | "movements";
 export function InventoryView() {
   const { state, getProductStock, adjustStock, hasPermission } = useErp();
   const canWrite = hasPermission("inventory:write");
+  const canManualDeduct = hasPermission("inventory:manual_deduct");
   const todayStr = useLocalTodayIso();
 
   const [tab, setTab] = React.useState<InventoryTab>("stock");
   const [search, setSearch] = React.useState("");
   const [brand, setBrand] = React.useState("All");
   const [category, setCategory] = React.useState("All");
+  // Read localStorage only after mount so server and client HTML match.
+  const [customCategories, setCustomCategories] = React.useState<string[]>([]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  React.useEffect(() => setCustomCategories(loadCustomCategories()), []);
   const categories = React.useMemo(
-    () => getDistinctCategories(state.products, loadCustomCategories()),
-    [state.products]
+    () => getDistinctCategories(state.products, customCategories),
+    [state.products, customCategories]
   );
   const [stockStatus, setStockStatus] = React.useState<"all" | "low" | "healthy">("all");
   const [unitMode, setUnitMode] = React.useState<StockUnitMode>("both");
@@ -614,6 +619,7 @@ export function InventoryView() {
         initialBatchId={modalBatchId}
         products={state.products}
         batches={state.batches}
+        canManualDeduct={canManualDeduct}
         getProductStock={getProductStock}
         onClose={() => setModalOpen(false)}
         onSubmit={adjustStock}

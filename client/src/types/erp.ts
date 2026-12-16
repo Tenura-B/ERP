@@ -45,6 +45,7 @@ export type StockMovementType =
   | "ADJUSTMENT"
   | "DAMAGED_WRITEOFF"
   | "EXPIRED_WRITEOFF"
+  | "MANUAL_DEDUCTION"
   | "RETURN_RESTOCK"
   | "SUPPLIER_RETURN";
 

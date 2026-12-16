@@ -716,10 +716,27 @@ export class OrdersService {
           });
           if (!prod) continue;
           const bottles = toBottles(prod, line.unit, line.quantity);
-          await allocateFefoBatches(tx, line.productId, bottles, 'release', {
-            strict: false,
-            useFefo,
-          });
+          const released = await allocateFefoBatches(
+            tx,
+            line.productId,
+            bottles,
+            'release',
+            { strict: false, useFefo, reference: existing.orderNumber },
+          );
+          for (const alloc of released) {
+            await tx.stockMovement.create({
+              data: {
+                timestamp: nowTimestamp(),
+                productId: line.productId,
+                batchId: alloc.batchId,
+                type: 'RESERVATION_RELEASE',
+                quantityBottles: alloc.bottles,
+                reference: existing.orderNumber,
+                note: `Released reservation for order edit (${alloc.bottles} ea)`,
+                performedBy: actor.name,
+              },
+            });
+          }
         }
       }
 
@@ -1043,7 +1060,7 @@ export class OrdersService {
             line.productId,
             bottles,
             stockReserved ? 'deduct_with_release' : 'deduct_direct',
-            { strict: true, useFefo },
+            { strict: true, useFefo, reference: order.orderNumber },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({
@@ -1081,7 +1098,7 @@ export class OrdersService {
             line.productId,
             bottles,
             'release',
-            { strict: false, useFefo },
+            { strict: false, useFefo, reference: order.orderNumber },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({

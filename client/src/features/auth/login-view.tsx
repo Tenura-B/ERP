@@ -2,14 +2,9 @@
 
 import React, { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowUpRight, Eye, EyeOff, Loader2, Lock, Terminal } from "lucide-react";
-import { env } from "@/lib/env";
+import { ArrowUpRight, Eye, EyeOff, Loader2, Lock } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import { AuthLayout } from "./auth-layout";
-
-const DEV_ROLE_ACCOUNTS = [
-  { label: "Dev Admin", role: "Admin", email: "dev-admin@drinkflow.local" },
-] as const;
 
 function safeRedirectTarget(rawNext: string | null): string {
   if (!rawNext || !rawNext.startsWith("/") || rawNext.startsWith("//")) {
@@ -29,7 +24,6 @@ export function LoginView() {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [devLoadingEmail, setDevLoadingEmail] = useState<string | null>(null);
 
   useEffect(() => {
     if (authStatus === "authenticated") {
@@ -47,31 +41,6 @@ export function LoginView() {
 
     if (!res.ok) {
       setError(res.error ?? "Invalid email or password.");
-      return;
-    }
-
-    router.replace(nextPath);
-  }
-
-  async function handleDevLogin(targetEmail: string) {
-    setError(null);
-    setDevLoadingEmail(targetEmail);
-    setEmail(targetEmail);
-    setPassword(env.devLoginPassword);
-
-    const res = await login(targetEmail, env.devLoginPassword);
-    setDevLoadingEmail(null);
-
-    if (!res.ok) {
-      const msg = res.error ?? "Dev login failed.";
-      const isNetworkError =
-        msg.toLowerCase().includes("failed to fetch") ||
-        msg.toLowerCase().includes("network");
-      setError(
-        isNetworkError
-          ? `Cannot reach the backend API (${env.apiUrl}). Start the server with "npm run start:dev" in server/ first.`
-          : `${msg} Run "npm run seed:dev" in server/ first.`
-      );
       return;
     }
 
@@ -148,7 +117,7 @@ export function LoginView() {
 
         <button
           type="submit"
-          disabled={submitting || devLoadingEmail !== null}
+          disabled={submitting}
           className="mt-2 flex h-12 w-full items-center justify-center gap-2 rounded-full bg-[#093827] px-6 text-[14.5px] font-semibold text-white shadow-sm transition hover:bg-[#06291c] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
         >
           {submitting && <Loader2 className="h-4 w-4 animate-spin" />}
@@ -161,36 +130,6 @@ export function LoginView() {
           protected with Argon2id encryption.
         </p>
 
-        {env.devLoginEnabled && (
-          <div className="mt-3 rounded-xl border border-dashed border-emerald-200 bg-emerald-50/50 p-3 space-y-2">
-            <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
-              <span className="inline-flex items-center gap-1.5">
-                <Terminal className="h-3.5 w-3.5 text-[#093827]" />
-                Developer Quick Sign-In
-              </span>
-              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
-                Dev Only
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1.5">
-              {DEV_ROLE_ACCOUNTS.map((acc) => {
-                const isBusy = devLoadingEmail === acc.email;
-                return (
-                  <button
-                    key={acc.email}
-                    type="button"
-                    disabled={submitting || devLoadingEmail !== null}
-                    onClick={() => void handleDevLogin(acc.email)}
-                    className="flex items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 disabled:opacity-60 cursor-pointer"
-                  >
-                    {isBusy && <Loader2 className="h-3 w-3 animate-spin" />}
-                    {acc.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
       </form>
     </AuthLayout>
   );

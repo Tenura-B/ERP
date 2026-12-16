@@ -51,9 +51,10 @@ export function ProductsView() {
   const [category, setCategory] = React.useState<string>("All");
   const [stockStatus, setStockStatus] = React.useState<"all" | "low" | "healthy">("all");
   const [unitMode, setUnitMode] = React.useState<StockUnitMode>("both");
-  const [customCategories, setCustomCategories] = React.useState<string[]>(() =>
-    loadCustomCategories()
-  );
+  // Read localStorage only after mount so server and client HTML match.
+  const [customCategories, setCustomCategories] = React.useState<string[]>([]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  React.useEffect(() => setCustomCategories(loadCustomCategories()), []);
   const [modalOpen, setModalOpen] = React.useState(false);
   const [editingProduct, setEditingProduct] = React.useState<Product | null>(null);
   const [feedback, setFeedback] = React.useState<{

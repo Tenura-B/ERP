@@ -5,6 +5,7 @@ export const ALL_PERMISSIONS = [
   'products:write',
   'inventory:read',
   'inventory:write',
+  'inventory:manual_deduct',
   'purchases:read',
   'purchases:write',
   'orders:read',

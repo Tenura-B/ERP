@@ -210,6 +210,7 @@ interface ErpContextValue {
       | "ADJUSTMENT"
       | "DAMAGED_WRITEOFF"
       | "EXPIRED_WRITEOFF"
+      | "MANUAL_DEDUCTION"
       | "PURCHASE_RECEIPT";
     deltaBottles: number;
     batchNumber?: string;

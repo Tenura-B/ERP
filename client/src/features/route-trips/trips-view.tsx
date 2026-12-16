@@ -17,11 +17,12 @@ import { OPEN_TRIP_STATUSES, vanAvailableBottles, vanLoadedBottles } from "@/lib
 import { caseLabel, EndDayModal, LoadStockModal, TripExpenseModal, TripSummaryModal } from "./trip-modals";
 
 export function TripsView() {
-  const { state, hasPermission } = useErp();
+  const { state, hasPermission, loadLorryBills } = useErp();
   const canWrite = hasPermission("trips:write");
   const canSettle = hasPermission("trips:settle");
   const trips = state.routeTrips ?? [];
 
+  const [loadMsg, setLoadMsg] = React.useState("");
   const [loadFor, setLoadFor] = React.useState<Vehicle | null>(null);
   const [summaryId, setSummaryId] = React.useState<string | null>(null);
   const [endTrip, setEndTrip] = React.useState<RouteTrip | null>(null);
@@ -32,6 +33,16 @@ export function TripsView() {
   );
   const productById = new Map(state.products.map((p) => [p.id, p]));
   const todayStr = useLocalTodayIso();
+  // Load requests added at the POS counter, grouped per route/lorry.
+  const waiting = (state.routePlans ?? [])
+    .map((route) => {
+      const need = new Map<string, number>();
+      for (const o of state.orders)
+        if (o.routeId === route.id && o.channel === "Route" && !o.stockDeducted && o.status !== "Cancelled")
+          for (const it of o.items) need.set(it.productId, (need.get(it.productId) ?? 0) + it.quantity * (it.bottlesPerUnit ?? 1));
+      return { route, vehicle: state.vehicles.find((v) => v.id === route.vehicleId), need: Array.from(need.entries()) };
+    })
+    .filter((g) => g.need.length > 0);
   // Sales are only known once the lorry is back and End Day & Restock has been done.
   const settledToday = trips.filter((t) => t.status === "Settled" && (t.settledAt ?? "").startsWith(todayStr));
   const todaySales = settledToday.reduce((s, t) => s + t.summary.netSales, 0);
@@ -100,6 +111,40 @@ export function TripsView() {
         />
       </div>
 
+      {canWrite && waiting.length > 0 && (
+        <Card className="border-blue-200">
+          <CardContent className="space-y-3 p-4">
+            <div>
+              <h2 className="text-sm font-semibold text-slate-900">Waiting to be loaded</h2>
+              <p className="text-xs text-slate-500">Added at the POS counter. Nothing leaves the warehouse until you press Load.</p>
+            </div>
+            {waiting.map(({ route, vehicle, need }) => (
+              <div key={route.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="h-2.5 w-2.5 rounded-full" style={{ background: route.color }} />
+                    <span className="font-semibold text-slate-900">{vehicle?.registrationNumber ?? "No lorry"}</span>
+                    <span className="text-sm text-slate-600">{route.name}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {need.map(([pid, b]) => (
+                      <span key={pid} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">
+                        {productById.get(pid)?.name ?? "Item"} <b className="tabular-nums">{caseLabel(b, productById.get(pid))}</b>
+                      </span>
+                    ))}
+                  </div>
+                  {!vehicle && <p className="mt-1.5 text-xs font-medium text-rose-600">This route has no lorry. Edit the route in Route Plan and choose one.</p>}
+                </div>
+                <Button disabled={!vehicle || vehicle.status === "In Maintenance"} onClick={async () => { const res = await loadLorryBills(route.id); setLoadMsg(res.message); }}>
+                  <PackagePlus className="mr-1.5 h-4 w-4" /> Load onto lorry
+                </Button>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
+      {loadMsg && <p className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">{loadMsg}</p>}
+
       {state.vehicles.length === 0 ? (
         <Card>
           <CardContent className="py-12 text-center text-sm text-slate-500">
@@ -123,6 +168,8 @@ export function TripsView() {
               : trips
                   .filter((t) => t.vehicleId === v.id && t.status === "Settled")
                   .sort((x, y) => (y.settledAt ?? y.tripDate).localeCompare(x.settledAt ?? x.tripDate))[0] ?? null;
+            const totalLoadedCs = Array.from(stockLines.entries()).reduce((a, [pid, b]) => a + b.loaded / Math.max(1, productById.get(pid)?.bottlesPerCase ?? 1), 0);
+            const totalLeftCs = Array.from(stockLines.entries()).reduce((a, [pid, b]) => a + b.left / Math.max(1, productById.get(pid)?.bottlesPerCase ?? 1), 0);
             const lastLeft = new Map<string, number>();
             for (const r of last?.stock ?? []) {
               const b = Math.max(0, r.countedGoodBottles);
@@ -148,59 +195,42 @@ export function TripsView() {
                     </span>
                   </div>
 
-                  {last && (
-                    <div className="space-y-2 rounded-xl bg-slate-50 p-3 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-700">Last day · {formatDate(last.tripDate)}</span>
-                        <button type="button" className="cursor-pointer font-semibold text-[var(--primary)] hover:underline" onClick={() => setSummaryId(last.id)}>Full summary</button>
+                  {trip && (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-2 gap-2">
+                        <MiniStat label="Loaded" value={`${totalLoadedCs.toFixed(1)} cs`} />
+                        <MiniStat label="Left on lorry" value={`${totalLeftCs.toFixed(1)} cs`} />
                       </div>
-                      <div className="grid grid-cols-2 gap-2 text-center">
-                        <div className="rounded-lg bg-white p-2">
-                          <div className="text-[10px] uppercase text-slate-500">Sales</div>
-                          <div className="text-sm font-bold tabular-nums">{formatCurrency(last.summary.netSales)}</div>
-                        </div>
-                        <div className="rounded-lg bg-white p-2">
-                          <div className="text-[10px] uppercase text-slate-500">Net profit</div>
-                          <div className={`text-sm font-bold tabular-nums ${last.summary.netProfit < 0 ? "text-rose-600" : "text-emerald-700"}`}>{formatCurrency(last.summary.netProfit)}</div>
-                        </div>
-                      </div>
-                      <div className="space-y-1">
-                        <div className="font-medium text-slate-600">Left on the lorry</div>
-                        {lastLeft.size === 0 ? (
-                          <p className="text-slate-400">Nothing left.</p>
-                        ) : (
-                          Array.from(lastLeft.entries()).map(([pid, b]) => (
-                            <div key={pid} className="flex justify-between">
-                              <span className="truncate pr-2 text-slate-700">{productById.get(pid)?.name}</span>
-                              <span className="font-semibold tabular-nums">{caseLabel(b, productById.get(pid))}</span>
-                            </div>
-                          ))
-                        )}
-                      </div>
+                      <StockTable
+                        head={["Product", "Loaded", "Left"]}
+                        rows={Array.from(stockLines.entries()).map(([pid, b]) => ({
+                          name: productById.get(pid)?.name ?? "Product",
+                          cells: [caseLabel(b.loaded, productById.get(pid)), caseLabel(b.left, productById.get(pid))],
+                        }))}
+                        empty="Nothing loaded yet."
+                      />
                     </div>
                   )}
 
-                  {trip && (
-                    <>
-                      <div className="grid grid-cols-1 gap-2 text-center">
-                        <div className="rounded-lg bg-slate-50 p-2">
-                          <div className="text-[10px] uppercase text-slate-500">Sales</div>
-                          <div className="text-sm font-bold tabular-nums">{formatCurrency(trip.summary.netSales)}</div>
-                        </div>
+                  {last && (
+                    <div className="space-y-3 rounded-xl border border-slate-200 p-3">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-slate-700">Last day · {formatDate(last.tripDate)}</span>
+                        <button type="button" className="cursor-pointer font-semibold text-[var(--primary)] hover:underline" onClick={() => setSummaryId(last.id)}>Full summary</button>
                       </div>
-                      <div className="space-y-1 text-xs">
-                        <div className="font-medium text-slate-600">On the lorry (loaded)</div>
-                        {Array.from(stockLines.entries()).map(([pid, b]) => (
-                          <div key={pid} className="flex justify-between">
-                            <span className="truncate pr-2 text-slate-700">{productById.get(pid)?.name}</span>
-                            <span className="tabular-nums font-semibold">
-                              {caseLabel(b.loaded, productById.get(pid))}
-                              <span className="ml-1.5 font-normal text-slate-400">· left {caseLabel(b.left, productById.get(pid))}</span>
-                            </span>
-                          </div>
-                        ))}
+                      <div className="grid grid-cols-2 gap-2">
+                        <MiniStat label="Sales" value={formatCurrency(last.summary.netSales)} />
+                        <MiniStat label="Net profit" value={formatCurrency(last.summary.netProfit)} tone={last.summary.netProfit < 0 ? "bad" : "good"} />
                       </div>
-                    </>
+                      <StockTable
+                        head={["Left on the lorry", "Qty"]}
+                        rows={Array.from(lastLeft.entries()).map(([pid, b]) => ({
+                          name: productById.get(pid)?.name ?? "Product",
+                          cells: [caseLabel(b, productById.get(pid))],
+                        }))}
+                        empty="Nothing left."
+                      />
+                    </div>
                   )}
 
                   {(canWrite || canSettle) && (
@@ -343,6 +373,43 @@ function VehicleProfit({ trips, vehicles, today }: { trips: RouteTrip[]; vehicle
           </table>
         </CardContent>
       </Card>
+    </div>
+  );
+}
+
+
+function MiniStat({ label, value, tone }: { label: string; value: string; tone?: "good" | "bad" }) {
+  return (
+    <div className="rounded-xl bg-slate-50 px-3 py-2.5">
+      <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">{label}</p>
+      <p className={`mt-0.5 truncate text-base font-bold tabular-nums ${tone === "bad" ? "text-rose-600" : tone === "good" ? "text-emerald-700" : "text-slate-900"}`}>{value}</p>
+    </div>
+  );
+}
+
+function StockTable({ head, rows, empty }: { head: string[]; rows: { name: string; cells: string[] }[]; empty: string }) {
+  const cols = head.length === 3 ? "grid-cols-[1.6fr_1fr_1fr]" : "grid-cols-[1.6fr_1fr]";
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200 text-xs">
+      <div className={`grid ${cols} gap-2 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500`}>
+        {head.map((h, i) => (
+          <span key={h} className={i > 0 ? "text-right" : ""}>{h}</span>
+        ))}
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-3 py-3 text-center text-slate-400">{empty}</p>
+      ) : (
+        <div className="divide-y divide-slate-100">
+          {rows.map((r) => (
+            <div key={r.name} className={`grid ${cols} gap-2 px-3 py-2 tabular-nums`}>
+              <span className="truncate font-medium text-slate-800">{r.name}</span>
+              {r.cells.map((c, i) => (
+                <span key={i} className="text-right font-semibold text-slate-900">{c}</span>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

@@ -481,19 +481,34 @@ export class PosService {
       settings?.fefoEnabled ?? true,
       actor,
     );
-    for (const [productId, bottles] of bottlesByProduct.entries()) {
+    // Old-style lorry bills (already invoiced) are sold on loading. New load requests
+    // are not bills: the stock just goes onto the lorry and End Day decides what sold.
+    const soldByBills = new Map<string, number>();
+    for (const o of orders.filter((x) => x.invoiceId)) {
+      for (const it of o.items) {
+        soldByBills.set(it.productId, (soldByBills.get(it.productId) ?? 0) + it.quantity * it.bottlesPerUnit);
+      }
+    }
+    for (const [productId, bottles] of soldByBills.entries()) {
       await deductVanStockInTx(tx, van.tripId, productId, bottles);
     }
     for (const o of orders) {
+      const legacy = !!o.invoiceId;
       await tx.salesOrder.update({
         where: { id: o.id },
-        data: {
-          channel: 'Van',
-          tripId: van.tripId,
-          status: 'Delivered',
-          stockDeducted: true,
-          notes: `Van sale ${van.tripNumber} (${van.vehicleLabel})`,
-        },
+        data: legacy
+          ? {
+              channel: 'Van',
+              tripId: van.tripId,
+              status: 'Delivered',
+              stockDeducted: true,
+              notes: `Van sale ${van.tripNumber} (${van.vehicleLabel})`,
+            }
+          : {
+              status: 'Cancelled',
+              stockDeducted: true,
+              notes: `Loaded on lorry ${van.vehicleLabel} (${van.tripNumber}). Not a sale.`,
+            },
       });
       for (const it of o.items) {
         await tx.salesOrderItem.update({
@@ -540,36 +555,9 @@ export class PosService {
         orderItems,
       } = await this.preparePosCart(tx, dto, actor);
 
-      // Selecting a lorry makes this a LOAD, not a bill: stock goes from the warehouse
-      // onto the lorry's trip. Nothing is invoiced; what was sold is decided at End Day
-      // from what comes back, and leftovers stay on the lorry for the next day.
-      if (!vanIn && dto.routeId) {
-        const loaded = await this.loadRouteVanInTx(tx, dto.routeId, bottlesByProduct, useFefo, actor);
-        const totalBottles = [...bottlesByProduct.values()].reduce((a, b) => a + b, 0);
-        await recordActivity(
-          tx,
-          actor,
-          'Van Sales',
-          'Loaded Lorry From POS',
-          `${loaded.tripNumber} — ${totalBottles} ea loaded on ${loaded.vehicleLabel}`,
-        );
-        return {
-          ok: true,
-          message: `Loaded on ${loaded.vehicleLabel} (${loaded.tripNumber}). Sales are counted at End Day.`,
-          orderId: '',
-          orderNumber: loaded.tripNumber,
-          invoiceId: '',
-          invoiceNumber: '',
-          totalAmount,
-          changeDue: 0,
-          paidAmount: 0,
-          payment: null,
-        };
-      }
-
       const van = vanIn;
-      // Lorry bill: invoiced now, but stock leaves the warehouse only when the lorry
-      // is loaded from the Van Stock screen (loadLorryFromBillsInTx).
+      // Lorry load request: not a bill. Nothing is invoiced; stock leaves the warehouse only
+      // when the lorry is loaded from the Van Stock screen (loadLorryFromBillsInTx).
       const routeBill = !van && !!dto.routeId;
 
       let changeDue = 0;
@@ -638,7 +626,7 @@ export class PosService {
       const order = await tx.salesOrder.create({
         data: {
           orderNumber,
-          orderType: 'Sales Order',
+          orderType: routeBill ? 'Lorry Load' : 'Sales Order',
           channel: van ? 'Van' : routeBill ? 'Route' : 'POS',
           tripId: van?.tripId ?? null,
           routeId: await this.resolveRouteId(tx, dto.routeId),
@@ -646,7 +634,7 @@ export class PosService {
           orderDate: today,
           deliveryDate: today,
           paymentType: dto.paymentMethod === 'Credit' ? 'Credit' : 'Cash',
-          status: routeBill ? 'Confirmed' : 'Delivered',
+          status: routeBill ? 'Draft' : 'Delivered',
           warehouseName:
             settings?.warehouseName ?? 'Central Distribution Warehouse',
           salesRepId: actor.id,
@@ -661,7 +649,7 @@ export class PosService {
             (van
               ? `Van sale ${van.tripNumber} (${van.vehicleLabel})${freeNote}`
               : routeBill
-                ? `Lorry bill - waiting to be loaded${freeNote}`
+                ? `Lorry load request - waiting to be loaded${freeNote}`
                 : `Counter POS instant dispatch${freeNote}`),
           billingAddressSnapshot: customer.billingAddress,
           deliveryAddressSnapshot: customer.deliveryAddress,
@@ -681,16 +669,40 @@ export class PosService {
           statusHistory: {
             create: {
               fromStatus: null,
-              toStatus: 'Delivered',
+              toStatus: routeBill ? 'Draft' : 'Delivered',
               changedBy: actor.name,
               reason: van
                 ? `Van sale on ${van.tripNumber}`
-                : 'POS Counter Instant Checkout & Dispatch',
+                : routeBill
+                  ? 'Lorry load request from POS'
+                  : 'POS Counter Instant Checkout & Dispatch',
             },
           },
         },
         include: { items: true },
       });
+
+      if (routeBill) {
+        await recordActivity(
+          tx,
+          actor,
+          'Van Sales',
+          'Lorry Load Request',
+          `${orderNumber} — waiting to be loaded on the lorry`,
+        );
+        return {
+          ok: true,
+          message: `${orderNumber} added to the lorry's load list. Load it from Van Stock.`,
+          orderId: order.id,
+          orderNumber,
+          invoiceId: '',
+          invoiceNumber: '',
+          totalAmount,
+          changeDue: 0,
+          paidAmount: 0,
+          payment: null,
+        };
+      }
 
       const termDays =
         dto.paymentMethod === 'Credit'
@@ -994,7 +1006,7 @@ export class PosService {
             line.productId,
             bottles,
             'release',
-            { strict: false, useFefo },
+            { strict: false, useFefo, reference: order.orderNumber },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({
@@ -1092,7 +1104,7 @@ export class PosService {
             line.productId,
             bottles,
             order.stockReserved ? 'deduct_with_release' : 'deduct_direct',
-            { strict: true, useFefo },
+            { strict: true, useFefo, reference: order.orderNumber },
           );
           for (const alloc of allocations) {
             await tx.stockMovement.create({

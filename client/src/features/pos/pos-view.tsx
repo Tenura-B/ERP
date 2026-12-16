@@ -1445,7 +1445,7 @@ export function PosView() {
                   </Select>
                   {routeId && (
                     <p className="mt-1 text-[11px] text-blue-700">
-                      Not a bill: these items are loaded onto the lorry now. Sales are counted at End Day from what comes back; leftovers stay on the lorry.
+                      Not a bill: these items go on the lorry's load list in Van Stock. Press Load there to put them on the lorry. Sales are counted at End Day.
                     </p>
                   )}
                 </div>
@@ -1907,8 +1907,8 @@ export function PosView() {
                   >
                     <PackageCheck className="h-4 w-4" />
                     {submitting === "checkout"
-                      ? routeId ? "Loading..." : "Dispatching..."
-                      : routeId ? "Load onto Lorry" : "Complete Sale & Dispatch"}
+                      ? routeId ? "Adding..." : "Dispatching..."
+                      : routeId ? "Add to Lorry Load List" : "Complete Sale & Dispatch"}
                   </Button>
                 </div>
               </CardContent>

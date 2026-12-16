@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -21,6 +22,7 @@ export interface AdjustStockDto {
     | 'ADJUSTMENT'
     | 'DAMAGED_WRITEOFF'
     | 'EXPIRED_WRITEOFF'
+    | 'MANUAL_DEDUCTION'
     | 'PURCHASE_RECEIPT';
   deltaBottles: number;
   batchNumber?: string;
@@ -43,6 +45,22 @@ export class InventoryService {
       where: { id: dto.productId },
     });
     if (!product) throw new NotFoundException('Product not found');
+
+    if (dto.type === 'MANUAL_DEDUCTION') {
+      const perms = actor.permissions ?? [];
+      const allowed =
+        actor.role === 'Admin' ||
+        perms.includes('*') ||
+        perms.includes('inventory:manual_deduct');
+      if (!allowed) {
+        throw new ForbiddenException(
+          'Only an Admin or a user with Manual Stock Deduction permission can deduct stock without a reason code.',
+        );
+      }
+      if (dto.deltaBottles >= 0) {
+        throw new BadRequestException('Manual deduction quantity must be negative.');
+      }
+    }
 
     if (dto.deltaBottles < 0 && !dto.batchId) {
       throw new BadRequestException(
