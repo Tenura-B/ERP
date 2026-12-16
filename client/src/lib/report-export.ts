@@ -92,7 +92,7 @@ export async function exportWorkbook(opts: {
 }): Promise<void> {
   const ExcelJS = (await import("exceljs")).default;
   const wb = new ExcelJS.Workbook();
-  wb.creator = "DrinkFlow ERP";
+  wb.creator = "Samsons Distributing OS";
   wb.created = new Date();
 
   const HEAD_FILL = { type: "pattern", pattern: "solid", fgColor: { argb: "FF163B6B" } } as const;

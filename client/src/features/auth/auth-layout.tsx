@@ -1,7 +1,6 @@
 "use client";
 
 import React from "react";
-import Image from "next/image";
 import { Boxes, ShieldCheck, Zap } from "lucide-react";
 
 interface AuthLayoutProps {
@@ -9,24 +8,6 @@ interface AuthLayoutProps {
   subtitle?: string;
   badgeText?: string;
   children: React.ReactNode;
-}
-
-export function DrinkFlowMark({ size = "md" }: { size?: "sm" | "md" }) {
-  const dim = size === "sm" ? "h-8 w-8 rounded-lg" : "h-9 w-9 rounded-xl";
-  return (
-    <span
-      className={`relative inline-flex ${dim} shrink-0 overflow-hidden shadow-sm ring-1 ring-white/20`}
-    >
-      <Image
-        src="/images/logo.jpg"
-        alt="DrinkFlow logo"
-        fill
-        sizes="36px"
-        className="object-cover scale-[1.45]"
-        priority
-      />
-    </span>
-  );
 }
 
 const HIGHLIGHTS = [
@@ -72,9 +53,8 @@ export function AuthLayout({
 
         {/* Top-left brand lockup */}
         <div className="relative z-10 flex items-center gap-3">
-          <DrinkFlowMark size="md" />
           <span className="text-[19px] font-bold tracking-tight text-white">
-            DrinkFlow
+            Samsons Distributing OS
           </span>
         </div>
 
@@ -115,7 +95,7 @@ export function AuthLayout({
         </div>
 
         <div className="relative z-10 text-xs text-emerald-100/55">
-          DrinkFlow Beverage Distribution ERP
+          Samsons Distributing OS · Beverage Distribution
         </div>
       </div>
 
@@ -123,9 +103,8 @@ export function AuthLayout({
       <div className="flex flex-col items-center justify-center px-5 py-8 sm:px-10 lg:px-14">
         {/* Mobile compact brand mark */}
         <div className="mb-6 flex items-center gap-2.5 lg:hidden">
-          <DrinkFlowMark size="sm" />
           <span className="text-base font-bold text-slate-900">
-            DrinkFlow ERP
+            Samsons Distributing OS
           </span>
         </div>
 

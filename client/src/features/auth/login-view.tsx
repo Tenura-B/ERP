@@ -49,7 +49,7 @@ export function LoginView() {
 
   return (
     <AuthLayout
-      title="Sign in to your DrinkFlow account"
+      title="Sign in to Samsons Distributing OS"
       subtitle="Enter your credentials to access your distribution workspace"
     >
       <form onSubmit={handleSubmit} className="space-y-4">
@@ -126,7 +126,7 @@ export function LoginView() {
         </button>
 
         <p className="pt-1 text-center text-xs leading-relaxed text-slate-400">
-          Employee access is managed by your DrinkFlow ERP administrator and
+          Employee access is managed by your Samsons Distributing OS administrator and
           protected with Argon2id encryption.
         </p>
 

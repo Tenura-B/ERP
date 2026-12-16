@@ -703,7 +703,7 @@ export function UsersView() {
       <Modal
         open={userModalOpen}
         onClose={() => setUserModalOpen(false)}
-        title="Add DrinkFlow ERP User"
+        title="Add Samsons Distributing OS User"
         description="Creates an active employee login immediately with Argon2id password protection."
       >
         <form onSubmit={handleCreateUser} className="space-y-4">
@@ -868,7 +868,7 @@ export function UsersView() {
       <Modal
         open={inviteModalOpen}
         onClose={() => setInviteModalOpen(false)}
-        title="Invite Employee to DrinkFlow ERP"
+        title="Invite Employee to Samsons Distributing OS"
         description="Generates a 7-day single-use code so your teammate can set their own password on /signup."
         size="md"
       >

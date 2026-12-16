@@ -129,7 +129,7 @@ export function SignupView() {
 
   return (
     <AuthLayout
-      title="Create your DrinkFlow account"
+      title="Create your Samsons Distributing OS account"
       subtitle={
         needsInitialAdmin
           ? "Set up your primary Administrator account"

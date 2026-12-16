@@ -45,7 +45,7 @@ export function GuideView() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `DrinkFlow-ERP-User-Guide-${lang === "en" ? "English" : "Sinhala"}.html`;
+    a.download = `Samsons-Distributing-OS-User-Guide-${lang === "en" ? "English" : "Sinhala"}.html`;
     a.click();
     URL.revokeObjectURL(url);
   };

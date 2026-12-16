@@ -480,7 +480,7 @@ export function ReportsView() {
 
       await exportWorkbook({
         filename: `drinkflow-${report}-${todayStr || "report"}.xlsx`,
-        summaryTitle: `DrinkFlow ERP — ${title}`,
+        summaryTitle: `Samsons Distributing OS — ${title}`,
         summary,
         sheets,
       });

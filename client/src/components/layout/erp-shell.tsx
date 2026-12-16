@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import {
@@ -400,23 +399,13 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
       {/* Brand Lockup */}
       <div className="flex h-15 items-center justify-between px-4 border-b border-slate-100">
         <Link href="/" className="flex items-center gap-2.5 min-w-0">
-          <div className="relative h-9 w-9 shrink-0 overflow-hidden rounded-xl shadow-xs ring-1 ring-black/10">
-            <Image
-              src="/images/logo.jpg"
-              alt="DrinkFlow logo"
-              fill
-              sizes="36px"
-              className="object-cover scale-[1.45]"
-            />
-          </div>
-          {!collapsed && (
+          {collapsed ? (
+            <span className="text-sm font-bold tracking-tight text-slate-900">SD</span>
+          ) : (
             <div className="min-w-0">
               <div className="text-sm font-bold tracking-tight text-slate-900 leading-tight">
-                DrinkFlow
+                Samsons Distributing OS
               </div>
-              <span className="inline-block rounded bg-emerald-50 px-1.5 py-0.2 text-[10px] font-semibold tracking-wider text-emerald-700">
-                ERP
-              </span>
             </div>
           )}
         </Link>
@@ -978,7 +967,7 @@ export function ErpShell({ children }: { children: React.ReactNode }) {
           setCommandQuery("");
         }}
         title="Quick Navigation & Lookup"
-        description="Jump directly to any DrinkFlow ERP module, beverage SKU, or customer."
+        description="Jump directly to any Samsons Distributing OS module, beverage SKU, or customer."
         size="md"
       >
         <div className="space-y-3">

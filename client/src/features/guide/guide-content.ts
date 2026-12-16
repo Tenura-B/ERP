@@ -8,8 +8,8 @@ export interface GuideSection {
 }
 
 export const GUIDE_TITLE: Record<Lang, string> = {
-  en: "DrinkFlow ERP — User Guide",
-  si: "DrinkFlow ERP — පරිශීලක මාර්ගෝපදේශය",
+  en: "Samsons Distributing OS — User Guide",
+  si: "Samsons Distributing OS — පරිශීලක මාර්ගෝපදේශය",
 };
 
 export const GUIDE_SUBTITLE: Record<Lang, string> = {
