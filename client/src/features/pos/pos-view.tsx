@@ -1445,7 +1445,7 @@ export function PosView() {
                   </Select>
                   {routeId && (
                     <p className="mt-1 text-[11px] text-blue-700">
-                      Not a bill: these items go on the lorry's load list in Van Stock. Press Load there to put them on the lorry. Sales are counted at End Day.
+                      Not a bill: these items go on the lorry&apos;s load list in Van Stock. Press Load there to put them on the lorry. Sales are counted at End Day.
                     </p>
                   )}
                 </div>

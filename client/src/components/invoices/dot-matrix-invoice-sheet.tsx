@@ -33,9 +33,15 @@ function nowStamp(): string {
   }).replace(",", "");
 }
 
+const subscribeNoop = () => () => {};
+
 export function DotMatrixInvoiceSheet({ data }: { data: SamsonsInvoiceData }) {
-  const [mounted, setMounted] = React.useState(false);
-  React.useEffect(() => setMounted(true), []);
+  // True only in the browser (false during SSR), without a setState-in-effect.
+  const mounted = React.useSyncExternalStore(
+    subscribeNoop,
+    () => true,
+    () => false,
+  );
   if (!mounted) return null;
 
   const paidItems = data.items.filter((i) => !i.isFreeIssue);
