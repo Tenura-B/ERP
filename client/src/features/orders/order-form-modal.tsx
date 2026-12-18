@@ -170,7 +170,6 @@ function OrderFormContent({
   const [newCustAddress, setNewCustAddress] = React.useState("");
   const [newCustTerms, setNewCustTerms] =
     React.useState<string>("Net 15");
-  const [newCustLimit, setNewCustLimit] = React.useState("100000");
   const [creatingCustomer, setCreatingCustomer] = React.useState(false);
 
   const idempotencyKeyRef = React.useRef<string | null>(null);
@@ -276,7 +275,7 @@ function OrderFormContent({
         billingAddress: newCustAddress.trim(),
         deliveryAddress: newCustAddress.trim(),
         paymentTerms: newCustTerms,
-        creditLimit: Math.max(0, Number(newCustLimit) || 0),
+        creditLimit: 0,
         customDiscountPct: 0,
         active: true,
       });
@@ -553,15 +552,6 @@ function OrderFormContent({
                     ))}
                   </Select>
                 </div>
-                <div>
-                  <Label>Credit Limit</Label>
-                  <Input
-                    type="number"
-                    min={0}
-                    value={newCustLimit}
-                    onChange={(e) => setNewCustLimit(e.target.value)}
-                  />
-                </div>
               </div>
             </div>
             <div className="flex justify-end">
@@ -622,21 +612,13 @@ function OrderFormContent({
 
         {selectedCustomer && (
           <div className="space-y-3.5 pt-1">
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
               <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2">
                 <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
                   Payment Terms
                 </p>
                 <p className="mt-0.5 text-xs font-semibold text-slate-800">
                   {selectedCustomer.paymentTerms}
-                </p>
-              </div>
-              <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2">
-                <p className="text-[10px] font-medium uppercase tracking-wider text-slate-400">
-                  Credit Limit
-                </p>
-                <p className="mt-0.5 text-xs font-semibold text-slate-800 tabular-nums">
-                  {formatCurrency(selectedCustomer.creditLimit)}
                 </p>
               </div>
               <div className="rounded-lg border border-slate-200 bg-slate-50/80 px-3 py-2">
@@ -649,22 +631,10 @@ function OrderFormContent({
               </div>
               <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2">
                 <p className="text-[10px] font-medium uppercase tracking-wider text-emerald-700/80">
-                  Available Credit
+                  Advance Credit
                 </p>
                 <p className="mt-0.5 text-xs font-semibold text-emerald-700 tabular-nums">
-                  {formatCurrency(
-                    Math.max(
-                      0,
-                      selectedCustomer.creditLimit -
-                        selectedCustomer.outstandingBalance
-                    )
-                  )}
-                  {(selectedCustomer.creditBalance ?? 0) > 0 && (
-                    <span className="ml-1.5 text-[10px] font-medium text-emerald-600">
-                      (+{formatCurrency(selectedCustomer.creditBalance ?? 0)}{" "}
-                      adv)
-                    </span>
-                  )}
+                  {formatCurrency(selectedCustomer.creditBalance ?? 0)}
                 </p>
               </div>
             </div>

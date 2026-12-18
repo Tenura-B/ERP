@@ -615,7 +615,7 @@ function OutletSelect({
                 <Button size="sm" variant="outline" onClick={() => setRegistering(false)}>Back</Button>
                 <Button size="sm" onClick={register} disabled={busy || !q.trim()}>{busy ? "Saving…" : "Register & use"}</Button>
               </div>
-              <p className="text-[10px] text-slate-400">Added to this route. Fill in the address and credit limit later under Customers.</p>
+              <p className="text-[10px] text-slate-400">Added to this route. Fill in the address later under Customers.</p>
             </div>
           )}
         </div>

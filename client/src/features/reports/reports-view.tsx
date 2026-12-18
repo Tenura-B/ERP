@@ -313,7 +313,6 @@ export function ReportsView() {
             { header: "Customer", key: "name", width: 32 },
             { header: "Category", key: "category", width: 16 },
             { header: "Terms", key: "paymentTerms", width: 12 },
-            { header: "Credit Limit (LKR)", key: "creditLimit", type: "money", total: true, width: 20 },
             { header: "Outstanding (LKR)", key: "outstandingBalance", type: "money", total: true, width: 20 },
           ],
           rows: state.customers,
@@ -742,12 +741,6 @@ export function ReportsView() {
                 { key: "name", header: "Customer", cell: (c) => c.name },
                 { key: "cat", header: "Category", cell: (c) => c.category },
                 { key: "terms", header: "Terms", cell: (c) => c.paymentTerms },
-                {
-                  key: "limit",
-                  header: "Credit Limit",
-                  align: "right",
-                  cell: (c) => formatCurrency(c.creditLimit),
-                },
                 {
                   key: "out",
                   header: "Outstanding",

@@ -2,7 +2,6 @@
 
 import * as React from "react";
 import {
-  Building,
   CreditCard,
   Edit3,
   MapPin,
@@ -136,7 +135,6 @@ export function CustomersView() {
     (s, c) => s + c.outstandingBalance,
     0
   );
-  const totalCreditLimit = state.customers.reduce((s, c) => s + c.creditLimit, 0);
 
   const columns: ColumnDef<Customer>[] = [
     {
@@ -175,32 +173,6 @@ export function CustomersView() {
           )}
         </div>
       ),
-    },
-    {
-      key: "credit",
-      header: "Credit Utilization",
-      cell: (c) => {
-        const pct = Math.min(
-          100,
-          Math.round((c.outstandingBalance / (c.creditLimit || 1)) * 100)
-        );
-        return (
-          <div className="w-36 space-y-1">
-            <div className="flex justify-between text-[10px] text-slate-500 tabular-nums">
-              <span>{pct}% used</span>
-              <span>{formatCurrency(c.creditLimit)}</span>
-            </div>
-            <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
-              <div
-                className={`h-full rounded-full ${
-                  pct > 85 ? "bg-rose-500" : "bg-emerald-500"
-                }`}
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-          </div>
-        );
-      },
     },
     {
       key: "balance",
@@ -328,13 +300,6 @@ export function CustomersView() {
           sublabel="Across active customer invoices"
           icon={CreditCard}
           tone="amber"
-        />
-        <KpiCard
-          title="Approved Credit Pool"
-          value={formatCurrency(totalCreditLimit)}
-          sublabel="Combined customer credit limits"
-          icon={Building}
-          tone="emerald"
         />
       </div>
 
@@ -488,16 +453,6 @@ export function CustomersView() {
               )}
             </div>
             <div>
-              <Label>Credit Limit (LKR)</Label>
-              <Input
-                type="number"
-                min={0}
-                placeholder="e.g. 500000"
-                value={creditLimit}
-                onChange={(e) => setCreditLimit(e.target.value)}
-              />
-            </div>
-            <div>
               <Label>Customer Discount (%)</Label>
               <Input
                 type="number"
@@ -589,12 +544,6 @@ export function CustomersView() {
                 <p className="text-slate-500">Outstanding Balance</p>
                 <p className="mt-0.5 text-base font-bold text-amber-700 tabular-nums">
                   {formatCurrency(activeSelected.outstandingBalance)}
-                </p>
-              </div>
-              <div>
-                <p className="text-slate-500">Credit Limit</p>
-                <p className="mt-0.5 text-base font-bold text-slate-900 tabular-nums">
-                  {formatCurrency(activeSelected.creditLimit)}
                 </p>
               </div>
               {(activeSelected.creditBalance ?? 0) > 0 && (

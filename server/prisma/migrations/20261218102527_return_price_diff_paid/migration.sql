@@ -1,2 +1,2 @@
 -- AlterTable
-ALTER TABLE `returnrecord` ADD COLUMN `priceDiffPaid` VARCHAR(191) NULL;
+ALTER TABLE `ReturnRecord` ADD COLUMN `priceDiffPaid` VARCHAR(191) NULL;

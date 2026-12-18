@@ -247,32 +247,6 @@ export class PosService {
     const taxAmount = fromCents(taxCents);
     const totalAmount = fromCents(netSubtotalCents + taxCents);
 
-    if (
-      dto.paymentMethod === 'Credit' &&
-      (settings?.blockOverCreditLimit ?? true)
-    ) {
-      const openCreditOrders = await tx.salesOrder.findMany({
-        where: {
-          customerId: customer.id,
-          paymentType: 'Credit',
-          invoiceId: null,
-          status: { notIn: ['Cancelled', 'Quotation'] },
-        },
-        select: { totalAmount: true },
-      });
-      const pendingCredit = openCreditOrders.reduce(
-        (sum, o) => sum + toNumber(o.totalAmount),
-        0,
-      );
-      const creditLimit = toNumber(customer.creditLimit);
-      const exposure = toNumber(customer.outstandingBalance) + pendingCredit;
-      if (exposure + totalAmount > creditLimit) {
-        throw new BadRequestException(
-          `POS sale exceeds ${customer.name}'s credit limit (Available: LKR ${Math.max(0, creditLimit - exposure).toLocaleString()}).`,
-        );
-      }
-    }
-
     return {
       customer,
       settings,

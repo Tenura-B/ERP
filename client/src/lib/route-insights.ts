@@ -65,7 +65,6 @@ export interface RouteBrief {
   topUpCases: number;
   capacityCases: number;
   unpinned: number;
-  overCredit: Customer[];
   stopStats: Map<string, StopStat>;
   /** Cheques from this route's outlets, newest first. */
   cheques: Cheque[];
@@ -286,7 +285,6 @@ export function buildRouteBrief(state: ErpState, route: RoutePlan, date: string)
     topUpCases,
     capacityCases: vehicle?.capacityCases ?? 0,
     unpinned: outlets.filter((c) => c.latitude == null || c.longitude == null).length,
-    overCredit: outlets.filter((c) => c.creditLimit > 0 && c.outstandingBalance > c.creditLimit),
     stopStats,
     cheques,
     chequesPendingValue,

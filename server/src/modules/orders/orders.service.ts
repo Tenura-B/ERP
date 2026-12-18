@@ -427,50 +427,6 @@ export class OrdersService {
     );
   }
 
-  private async checkCreditExposure(
-    tx: PrismaTx,
-    customer: {
-      id: string;
-      name: string;
-      creditLimit: unknown;
-      outstandingBalance: unknown;
-    },
-    additionalCreditAmount: number,
-    blockOverLimit: boolean,
-    excludeOrderId?: string,
-  ) {
-    if (!blockOverLimit) return;
-
-    const openUninvoicedCreditOrders = await tx.salesOrder.findMany({
-      where: {
-        customerId: customer.id,
-        paymentType: 'Credit',
-        invoiceId: null,
-        status: {
-          notIn: ['Cancelled', 'Rejected', 'Quotation', 'Draft'],
-        },
-        ...(excludeOrderId ? { id: { not: excludeOrderId } } : {}),
-      },
-      select: { totalAmount: true },
-    });
-
-    const pendingCreditCents = openUninvoicedCreditOrders.reduce(
-      (sum, o) => sum + toCents(o.totalAmount),
-      0,
-    );
-    const creditLimitCents = toCents(customer.creditLimit);
-    const currentExposureCents =
-      toCents(customer.outstandingBalance) + pendingCreditCents;
-    const addCents = toCents(additionalCreditAmount);
-
-    if (currentExposureCents + addCents > creditLimitCents) {
-      const avail = fromCents(Math.max(0, creditLimitCents - currentExposureCents));
-      throw new BadRequestException(
-        `Order exceeds ${customer.name}'s credit limit (Available credit: LKR ${avail.toLocaleString()}).`,
-      );
-    }
-  }
-
   async createOrder(dto: UpsertOrderDto, actor: ActorInfo) {
     return this.prisma.$transaction(async (tx) => {
       if (dto.idempotencyKey) {
@@ -519,15 +475,6 @@ export class OrdersService {
         : requestedStatus;
 
       const reservesStock = initialStatus === 'Confirmed';
-
-      if (reservesStock && dto.paymentType === 'Credit') {
-        await this.checkCreditExposure(
-          tx,
-          customer,
-          totalAmount,
-          settings?.blockOverCreditLimit ?? true,
-        );
-      }
 
       const advanceAmount = fromCents(
         Math.max(0, toCents(dto.advancePaymentAmount ?? 0)),
@@ -769,16 +716,6 @@ export class OrdersService {
           nextStatus,
         );
 
-      if (shouldReserve && dto.paymentType === 'Credit') {
-        await this.checkCreditExposure(
-          tx,
-          customer,
-          totalAmount,
-          settings?.blockOverCreditLimit ?? true,
-          existing.id,
-        );
-      }
-
       if (shouldReserve) {
         for (const [productId, reqInfo] of bottlesByProduct.entries()) {
           const allocations = await allocateFefoBatches(
@@ -984,16 +921,6 @@ export class OrdersService {
 
       if (isConfirming) {
         orderType = 'Sales Order';
-
-        if (order.paymentType === 'Credit') {
-          await this.checkCreditExposure(
-            tx,
-            order.customer,
-            toNumber(order.totalAmount),
-            settings?.blockOverCreditLimit ?? true,
-            order.id,
-          );
-        }
 
         if (!stockReserved && !stockDeducted) {
           const bottlesByProduct = new Map<string, number>();

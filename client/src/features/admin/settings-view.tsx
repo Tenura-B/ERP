@@ -243,21 +243,6 @@ export function SettingsView() {
                 </label>
                 <label className="flex items-center justify-between cursor-pointer">
                   <span className="font-medium text-slate-700">
-                    Block Credit Orders Exceeding Customer Credit Limit
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={form.blockOverCreditLimit}
-                    onChange={(e) =>
-                      setForm({
-                        ...form,
-                        blockOverCreditLimit: e.target.checked,
-                      })
-                    }
-                  />
-                </label>
-                <label className="flex items-center justify-between cursor-pointer">
-                  <span className="font-medium text-slate-700">
                     Enable Low-Stock &amp; Expiry Notifications
                   </span>
                   <input

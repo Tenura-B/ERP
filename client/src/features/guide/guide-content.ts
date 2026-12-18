@@ -112,8 +112,8 @@ export const GUIDE_SECTIONS: GuideSection[] = [
     id: "customers",
     title: { en: "5. Customers (shops)", si: "5. පාරිභෝගිකයින් (කඩ)" },
     intro: {
-      en: "Each shop has a profile with its discount, credit limit and balance.",
-      si: "සෑම කඩයකටම එහි වට්ටම, ණය සීමාව සහ ශේෂය සහිත පැතිකඩක් ඇත.",
+      en: "Each shop has a profile with its discount and balance.",
+      si: "සෑම කඩයකටම එහි වට්ටම සහ ශේෂය සහිත පැතිකඩක් ඇත.",
     },
     steps: {
       en: [

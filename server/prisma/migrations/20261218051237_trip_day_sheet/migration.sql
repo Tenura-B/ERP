@@ -1,2 +1,2 @@
 -- AlterTable
-ALTER TABLE `routetrip` ADD COLUMN `daySheet` JSON NULL;
+ALTER TABLE `RouteTrip` ADD COLUMN `daySheet` JSON NULL;

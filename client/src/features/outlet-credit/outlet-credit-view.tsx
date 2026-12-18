@@ -132,16 +132,6 @@ export function OutletCreditView() {
       cell: (r) => <span className={`tabular-nums ${r.overdue ? "font-semibold text-rose-600" : "text-slate-400"}`}>{r.overdue ? formatCurrency(r.overdue) : "—"}</span>,
     },
     {
-      key: "limit",
-      header: "Credit limit",
-      align: "right",
-      sortValue: (r) => r.customer.creditLimit,
-      cell: (r) => {
-        const over = r.customer.creditLimit > 0 && r.outstanding > r.customer.creditLimit;
-        return <span className={`tabular-nums ${over ? "font-semibold text-amber-600" : ""}`}>{r.customer.creditLimit ? formatCurrency(r.customer.creditLimit) : "—"}</span>;
-      },
-    },
-    {
       key: "last",
       header: "Last payment",
       sortValue: (r) => r.lastPayment?.date ?? "",
@@ -222,7 +212,6 @@ function OutletLedger({ row, onClose }: { row: OutletRow; onClose: () => void })
     .sort((a, b) => b.date.localeCompare(a.date) || b.receiptNumber.localeCompare(a.receiptNumber));
   const cheques = (state.cheques ?? []).filter((c) => c.customerId === row.customer.id);
   const c = row.customer;
-  const usedPct = c.creditLimit > 0 ? Math.min(100, (row.outstanding / c.creditLimit) * 100) : 0;
 
   return (
     <Modal open onClose={onClose} size="xl" title={c.name} description={`${c.code} · ${c.phone}${row.routeName ? ` · ${row.routeName}` : ""}`}>
@@ -231,16 +220,8 @@ function OutletLedger({ row, onClose }: { row: OutletRow; onClose: () => void })
           <Mini label="Outstanding" value={formatCurrency(row.outstanding)} strong />
           <Mini label="Overdue" value={formatCurrency(row.overdue)} tone={row.overdue ? "bad" : undefined} />
           <Mini label="Paid to date" value={formatCurrency(row.collected)} tone="good" />
-          <Mini label="Credit limit" value={c.creditLimit ? formatCurrency(c.creditLimit) : "None"} />
+          <Mini label="Advance credit" value={formatCurrency(c.creditBalance ?? 0)} />
         </div>
-        {c.creditLimit > 0 && (
-          <div>
-            <div className="h-2 overflow-hidden rounded-full bg-slate-100">
-              <div className={`h-full ${usedPct >= 100 ? "bg-rose-500" : usedPct > 75 ? "bg-amber-500" : "bg-emerald-500"}`} style={{ width: `${usedPct}%` }} />
-            </div>
-            <p className="mt-1 text-[11px] text-slate-500">{usedPct.toFixed(0)}% of credit limit used</p>
-          </div>
-        )}
 
         <Section title="Open bills">
           {row.open.length === 0 ? (

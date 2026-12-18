@@ -1512,8 +1512,7 @@ export function PosView() {
                   {selectedCustomer && (
                     <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <p className="text-slate-500 tabular-nums">
-                        Credit Limit: {formatCurrency(selectedCustomer.creditLimit)}{" "}
-                        · Current Balance:{" "}
+                        Current Balance:{" "}
                         <strong
                           className={
                             selectedCustomer.outstandingBalance > 0
@@ -2110,11 +2109,10 @@ export function PosView() {
                         <StatusBadge status={customer.paymentTerms} />
                       </div>
                       <p className="text-[11px] text-slate-500 tabular-nums">
-                        Credit Limit: {formatCurrency(customer.creditLimit)}
                         {(customer.creditBalance ?? 0) > 0
-                          ? ` · Advance Credit Available: ${formatCurrency(customer.creditBalance ?? 0)}`
+                          ? `Advance Credit Available: ${formatCurrency(customer.creditBalance ?? 0)} · `
                           : ""}
-                        {` · ${openInvoices.length} open invoice${openInvoices.length === 1 ? "" : "s"}`}
+                        {`${openInvoices.length} open invoice${openInvoices.length === 1 ? "" : "s"}`}
                       </p>
                       {openInvoices.length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-0.5">
