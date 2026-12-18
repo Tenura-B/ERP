@@ -18,6 +18,7 @@ import {
 } from "@/lib/utils";
 import { useLocalTodayIso } from "@/lib/use-local-today";
 import { computeFinancialSummary } from "@/lib/financial-helpers";
+import { tripOnRoute } from "@/lib/route-insights";
 import {
   bucketKey,
   bucketLabel,
@@ -160,7 +161,7 @@ export function ReportsView() {
       const billSales = orders.reduce((a, o) => a + o.totalAmount, 0);
       const collected = orders.reduce((a, o) => a + (invByOrder.get(o.id)?.paidAmount ?? 0), 0);
       const trips = (state.routeTrips ?? []).filter(
-        (t) => t.vehicleId === r.vehicleId && t.status !== "Cancelled" && inRange(t.tripDate, fromDate, toDate)
+        (t) => tripOnRoute(t, r) && t.status !== "Cancelled" && inRange(t.tripDate, fromDate, toDate)
       );
       const tripSales = trips.reduce((a, t) => a + t.summary.sales, 0);
       const sales = Math.max(billSales, tripSales);

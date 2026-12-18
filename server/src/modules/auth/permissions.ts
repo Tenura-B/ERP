@@ -24,6 +24,7 @@ export const ALL_PERMISSIONS = [
   'trips:read',
   'trips:write',
   'trips:settle',
+  'trips:approve_variance',
   'vansales:write',
   'returns:read',
   'returns:write',

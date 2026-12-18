@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
-import { recordActivity } from '../../common/erp-helpers.js';
+import { recordActivity, type PrismaTx } from '../../common/erp-helpers.js';
 import {
   CurrentUser,
   RequirePermissions,
@@ -45,6 +45,29 @@ const routeSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
   active: z.boolean().default(true),
 });
+
+type Tx = Parameters<Parameters<PrismaService['$transaction']>[0]>[0];
+
+/**
+ * A lorry can run several routes (e.g. X on Monday, Y on Tuesday) but not two on the same day.
+ * "Any day" ('') overlaps every day.
+ */
+async function assertLorryFree(tx: PrismaTx, vehicleId: string, day: string, excludeId?: string) {
+  const used = await tx.routePlan.findFirst({
+    where: {
+      vehicleId,
+      ...(excludeId ? { id: { not: excludeId } } : {}),
+      ...(day ? { dayOfWeek: { in: [day, ''] } } : {}),
+    },
+  });
+  if (used) {
+    throw new ConflictException(
+      day && used.dayOfWeek
+        ? `This lorry already runs route ${used.name} on ${day}.`
+        : `This lorry already runs route ${used.name} (${used.dayOfWeek || 'any day'}). Pick a specific day for each route to share a lorry.`,
+    );
+  }
+}
 
 /** PATCH body: no defaults, so omitted fields are left untouched (zod 4 applies defaults inside .partial()). */
 const routeUpdateSchema = z.object({
@@ -82,10 +105,7 @@ export class RoutePlansController {
     return this.prisma.$transaction(async (tx) => {
       const clash = await tx.routePlan.findUnique({ where: { name: body.name } });
       if (clash) throw new ConflictException('A route with this name already exists.');
-      if (body.vehicleId) {
-        const used = await tx.routePlan.findFirst({ where: { vehicleId: body.vehicleId } });
-        if (used) throw new ConflictException(`This lorry is already assigned to route ${used.name}.`);
-      }
+      if (body.vehicleId) await assertLorryFree(tx, body.vehicleId, body.dayOfWeek ?? '');
       const route = await tx.routePlan.create({
         data: { ...body, vehicleId: body.vehicleId || null, notes: body.notes || null },
       });
@@ -108,12 +128,8 @@ export class RoutePlansController {
         const clash = await tx.routePlan.findUnique({ where: { name: body.name } });
         if (clash) throw new ConflictException('A route with this name already exists.');
       }
-      if (body.vehicleId) {
-        const used = await tx.routePlan.findFirst({
-          where: { vehicleId: body.vehicleId, id: { not: id } },
-        });
-        if (used) throw new ConflictException(`This lorry is already assigned to route ${used.name}.`);
-      }
+      const vehicleId = body.vehicleId !== undefined ? body.vehicleId : existing.vehicleId;
+      if (vehicleId) await assertLorryFree(tx, vehicleId, body.dayOfWeek ?? existing.dayOfWeek, id);
       const route = await tx.routePlan.update({
         where: { id },
         data: {

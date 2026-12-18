@@ -11,7 +11,7 @@ interface ModalProps {
   title: string;
   description?: string;
   children: React.ReactNode;
-  size?: "md" | "lg" | "xl" | "2xl";
+  size?: "md" | "lg" | "xl" | "2xl" | "full";
   variant?: "dialog" | "drawer";
   printable?: boolean;
 }
@@ -52,7 +52,9 @@ export function Modal({
         ? "max-w-3xl"
         : size === "2xl"
           ? "max-w-5xl"
-          : "max-w-xl";
+          : size === "full"
+            ? "max-w-[1400px] sm:h-[94vh] sm:max-h-[94vh]"
+            : "max-w-xl";
 
   return createPortal(
     <div

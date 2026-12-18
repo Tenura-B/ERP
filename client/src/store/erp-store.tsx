@@ -320,6 +320,8 @@ interface ErpContextValue {
       condition: "Good" | "Damaged" | "Expired";
       settlement: "Credit Account" | "Cash Refund" | "Free Replacement";
       originalUnitPrice?: number;
+      priceDiffPaid?: "Cash" | "Credit";
+      batchId?: string;
       invoiceNumber?: string;
       reason?: string;
     }
@@ -359,6 +361,20 @@ interface ErpContextValue {
         branch?: string;
         chequeDate?: string;
       }[];
+      outletSales?: {
+        customerId: string;
+        method: "Credit" | "Cheque";
+        amount: number;
+        chequeNumber?: string;
+        bankName?: string;
+        branch?: string;
+        chequeDate?: string;
+      }[];
+      discounts?: { customerId?: string; outletName?: string; amount: number; note?: string }[];
+      denominations?: Record<string, number>;
+      varianceReason?: "Counting error" | "Change given" | "Driver shortage" | "Unrecorded expense" | "Other";
+      varianceNote?: string;
+      shortageChargedTo?: "Driver" | "Company";
       notes?: string;
     }
   ) => Promise<ActionResult>;

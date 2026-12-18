@@ -8,6 +8,7 @@ import {
   BarChart3,
   Bell,
   Banknote,
+  HandCoins,
   BookOpen,
   Boxes,
   Calculator,
@@ -100,6 +101,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: "Finance & Analytics",
     items: [
       { label: "Payments", href: "/payments", permission: "payments:read", icon: CreditCard },
+      { label: "Outlet Credit", href: "/outlet-credit", permission: "payments:read", icon: HandCoins },
       { label: "Cheques", href: "/cheques", permission: "payments:read", icon: Banknote },
       { label: "Expenses", href: "/expenses", permission: "expenses:read", icon: Wallet, hidden: true },
       { label: "Accounting", href: "/accounting", permission: "accounting:read", icon: Calculator, hidden: true },

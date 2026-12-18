@@ -9,6 +9,7 @@ import { cn, formatCurrency } from "@/lib/utils";
 import { vanAvailableBottles } from "@/lib/van-sales-helpers";
 import {
   buildRouteBrief,
+  routeForVehicleOn,
   RUN_STATUS_STYLE,
   type RouteBrief,
   type RouteRunStatus,
@@ -39,7 +40,7 @@ export function FleetBoard({ today }: { today: string }) {
     return [...state.vehicles]
       .sort((a, b) => a.registrationNumber.localeCompare(b.registrationNumber))
       .map((v) => {
-        const route = routes.find((r) => r.vehicleId === v.id && r.active);
+        const route = routeForVehicleOn(routes, v.id, today);
         const brief = route && today ? buildRouteBrief(state, route, today) : null;
         const driver =
           state.drivers.find((d) => d.id === v.driverId) ?? state.drivers.find((d) => d.vehicleId === v.id);

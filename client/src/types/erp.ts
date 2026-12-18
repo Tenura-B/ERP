@@ -441,6 +441,8 @@ export interface ReturnRecord {
   /** Free replacement bottles handed to the shop (lorry exchange). */
   replacementBottles?: number;
   priceDifference?: number;
+  /** How the shop settled the price difference on an exchange. */
+  priceDiffPaid?: "Cash" | "Credit" | null;
   creditNoteId?: string | null;
   notes?: string;
 }
@@ -604,6 +606,35 @@ export interface RouteTripSummary {
   expectedCash: number;
 }
 
+export interface TripDaySheet {
+  saleGross: number;
+  discountTotal: number;
+  saleNet: number;
+  saleInvoiceNumber: string | null;
+  openingCash: number;
+  creditGiven: number;
+  saleCheques: number;
+  collectedCash: number;
+  collectedCheques: number;
+  cashExpenses: number;
+  cashRefunds: number;
+  /** Exchange price differences collected in cash. */
+  exchangeCash?: number;
+  expectedCash: number;
+  countedCash: number;
+  variance: number;
+  denominations: Record<string, number> | null;
+  discounts: { customerId?: string; outletName?: string; amount: number; note?: string }[];
+  outletSales: { customerName: string; method: string; amount: number; invoiceNumber: string; chequeNumber?: string }[];
+  collections: { customerName: string; method: string; amount: number; chequeNumber?: string }[];
+  expenses?: { category: string; description: string; paidTo: string; method: string; amount: number }[];
+  returns?: { returnNumber: string; customerName: string; productName: string; quantity: number; unit: string; condition: string; refund: number; credit: number; replacedBottles?: number; priceDifference?: number; priceDiffPaid?: "Cash" | "Credit" | null }[];
+  varianceReason?: string | null;
+  varianceNote?: string | null;
+  shortageChargedTo?: "Driver" | "Company" | null;
+  approvedBy?: string | null;
+}
+
 export interface RouteTrip {
   id: string;
   tripNumber: string;
@@ -618,6 +649,8 @@ export interface RouteTrip {
   openingCash: number;
   cashHandedIn: number;
   cashVariance: number;
+  /** End-of-day balance sheet saved at settlement (null for trips settled before it existed). */
+  daySheet?: TripDaySheet | null;
   startMileage: number | null;
   endMileage: number | null;
   loadedAt: string | null;

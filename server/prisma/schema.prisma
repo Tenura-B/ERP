@@ -152,6 +152,8 @@ model InventoryBatch {
   reservedBottles   Int             @default(0)
   damagedBottles    Int             @default(0)
   unitCostPerBottle Decimal         @db.Decimal(14, 2)
+  /// Selling price per bottle when this batch was received (used for exchange price differences).
+  sellingPricePerBottle Decimal?    @db.Decimal(14, 2)
   createdAt         DateTime        @default(now())
   product           Product         @relation(fields: [productId], references: [id], onDelete: Cascade)
   movements         StockMovement[]
@@ -624,6 +626,8 @@ model ReturnRecord {
   replacementBottles Int          @default(0)
   /// Extra the shop owes because the price rose since the original sale.
   priceDifference Decimal         @default(0) @db.Decimal(14, 2)
+  /// How the shop settled the price difference: Cash (on the spot) or Credit (billed).
+  priceDiffPaid   String?
   tripId          String?
   notes           String?         @db.Text
   createdAt       DateTime        @default(now())
@@ -666,6 +670,8 @@ model RouteTrip {
   openingCash  Decimal         @default(0) @db.Decimal(14, 2)
   cashHandedIn Decimal         @default(0) @db.Decimal(14, 2)
   cashVariance Decimal         @default(0) @db.Decimal(14, 2)
+  /// End-of-day balance sheet: note count, discounts, credit/cheque sales per outlet, totals.
+  daySheet     Json?
   startMileage Int?
   endMileage   Int?
   loadedAt     String?

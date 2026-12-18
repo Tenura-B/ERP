@@ -216,7 +216,7 @@ export function TripsView() {
                   {last && (
                     <div className="space-y-3 rounded-xl border border-slate-200 p-3">
                       <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold text-slate-700">Last day · {formatDate(last.tripDate)}</span>
+                        <span className="font-semibold text-slate-700">Last day · {formatDate(last.tripDate)}{last.routeName ? ` · ${last.routeName}` : ""}</span>
                         <button type="button" className="cursor-pointer font-semibold text-[var(--primary)] hover:underline" onClick={() => setSummaryId(last.id)}>Full summary</button>
                       </div>
                       <div className="grid grid-cols-2 gap-2">

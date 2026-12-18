@@ -12,8 +12,10 @@ import {
 import { z } from 'zod';
 import { PrismaService } from '../../database/prisma.service.js';
 import {
+  addDaysIso,
   allocateFefoBatches,
   applyCustomerPaymentInTx,
+  resolveTermDays,
   deductVanStockInTx,
   fromCents,
   nextDocNumber,
@@ -38,6 +40,8 @@ import { PosModule } from '../pos/pos.module.js';
 import { PosService } from '../pos/pos.service.js';
 
 const OPEN_TRIP_STATUSES = ['Planned', 'Loaded', 'On Route', 'Returned'];
+/** Cash differences up to this (LKR) are treated as rounding and need no reason. */
+export const CASH_VARIANCE_TOLERANCE = 1000;
 const UNITS = ['Case', 'Carton', 'Pack', 'Bottle'] as const;
 
 const quickRepSchema = z.object({
@@ -108,6 +112,10 @@ const vanReturnSchema = z.object({
   settlement: z.enum(['Credit Account', 'Cash Refund', 'Free Replacement']).default('Free Replacement'),
   /** Free Replacement only: price per bottle the shop originally paid. */
   originalUnitPrice: z.coerce.number().min(0).optional(),
+  /** Free Replacement only: shop pays the price difference now in cash, or it is billed on credit. */
+  priceDiffPaid: z.enum(['Cash', 'Credit']).default('Cash'),
+  /** Batch the returned stock came from (optional; defaults to the lorry's oldest batch). */
+  batchId: z.string().optional(),
   invoiceNumber: z.string().trim().optional(),
   reason: z.string().trim().optional(),
 });
@@ -171,6 +179,43 @@ const settleSchema = z.object({
       }),
     )
     .default([]),
+  /**
+   * Part of today's sale an outlet did not pay in cash: given on credit, or paid by cheque.
+   * Each line becomes that outlet's own receivable (cheques are applied to it at once).
+   */
+  outletSales: z
+    .array(
+      z.object({
+        customerId: z.string().min(1),
+        method: z.enum(['Credit', 'Cheque']),
+        amount: z.coerce.number().positive('Enter the amount'),
+        chequeNumber: z.string().trim().max(40).optional(),
+        bankName: z.string().trim().max(60).optional(),
+        branch: z.string().trim().max(60).optional(),
+        chequeDate: z.string().trim().optional(),
+      }),
+    )
+    .default([]),
+  /** Discounts given to outlets on today's sale (reduce the day's invoice). */
+  discounts: z
+    .array(
+      z.object({
+        customerId: z.string().optional(),
+        outletName: z.string().trim().max(120).optional(),
+        amount: z.coerce.number().positive('Enter the discount'),
+        note: z.string().trim().max(120).optional(),
+      }),
+    )
+    .default([]),
+  /** Note count of the cash handed in: { "5000": 27, "1000": 19, "coins": 35.5 }. Sets cashHandedIn. */
+  denominations: z.record(z.string(), z.coerce.number().min(0)).optional(),
+  /** Required when counted cash differs from expected by more than the tolerance. */
+  varianceReason: z
+    .enum(['Counting error', 'Change given', 'Driver shortage', 'Unrecorded expense', 'Other'])
+    .optional(),
+  varianceNote: z.string().trim().max(300).optional(),
+  /** Who bears a cash shortage. Driver = recovered from the driver/rep. */
+  shortageChargedTo: z.enum(['Driver', 'Company']).optional(),
   /** Shop the day's sales are billed to; defaults to the walk-in / route customer. */
   customerId: z.string().optional(),
   notes: z.string().trim().optional(),
@@ -193,7 +238,7 @@ export async function computeTripExpectedCashCents(
     where: { id: tripId },
     include: {
       orders: { select: { orderNumber: true } },
-      returns: { select: { refundAmount: true } },
+      returns: { select: { refundAmount: true, priceDifference: true, priceDiffPaid: true } },
       expenses: { select: { amount: true, paymentMethod: true } },
     },
   });
@@ -219,7 +264,10 @@ export async function computeTripExpectedCashCents(
   let cents = toCents(trip.openingCash);
   for (const p of cashPayments) cents += toCents(p.amount);
   for (const p of collected) cents += toCents(p.amount);
-  for (const r of trip.returns) cents -= toCents(r.refundAmount);
+  for (const r of trip.returns) {
+    cents -= toCents(r.refundAmount);
+    if (r.priceDiffPaid === 'Cash') cents += toCents(r.priceDifference);
+  }
   for (const e of trip.expenses) {
     if (e.paymentMethod === 'Cash') cents -= toCents(e.amount);
   }
@@ -346,13 +394,23 @@ export class RouteTripsController {
         throw new BadRequestException('One or more sales reps are invalid.');
       }
 
+      // A lorry may run different routes on different weekdays: pick the one for the trip date.
+      let routeName = body.routeName;
+      if (!routeName) {
+        const weekday = new Date(`${body.tripDate}T00:00:00`).toLocaleDateString('en-US', { weekday: 'long' });
+        const plans = await tx.routePlan.findMany({
+          where: { vehicleId: vehicle.id, active: true, dayOfWeek: { in: [weekday, ''] } },
+        });
+        routeName = (plans.find((p) => p.dayOfWeek === weekday) ?? plans[0])?.name;
+      }
+
       const year = new Date().getFullYear();
       const tripNumber = await nextDocNumber(tx, `TRP-${year}`, `TRP-${year}`, 4);
       const trip = await tx.routeTrip.create({
         data: {
           tripNumber,
           tripDate: body.tripDate,
-          routeName: body.routeName || 'Daily Route',
+          routeName: routeName || 'Daily Route',
           vehicleId: vehicle.id,
           driverId: driver.id,
           openingCash: fromCents(toCents(body.openingCash)),
@@ -792,7 +850,14 @@ export class RouteTripsController {
         where: { tripId: id, productId: prod.id },
         orderBy: { batch: { expiryDate: 'asc' } },
       });
+      if (body.batchId) {
+        const chosen = await tx.inventoryBatch.findUnique({ where: { id: body.batchId }, select: { productId: true } });
+        if (!chosen || chosen.productId !== prod.id) {
+          throw new BadRequestException('That batch does not belong to this product.');
+        }
+      }
       const batchId =
+        body.batchId ??
         vanRow?.batchId ??
         (
           await tx.inventoryBatch.findFirst({
@@ -840,10 +905,73 @@ export class RouteTripsController {
         const originalCents = toCents(body.originalUnitPrice ?? 0);
         if (body.originalUnitPrice !== undefined && perBottleNowCents > originalCents) {
           priceDiffCents = (perBottleNowCents - originalCents) * bottles;
+          const amount = fromCents(priceDiffCents);
+          const today = todayIso();
+          const yr = new Date().getFullYear();
+          const settings = await tx.systemSetting.findUnique({ where: { id: 'default' } });
+          const termDays =
+            body.priceDiffPaid === 'Credit'
+              ? resolveTermDays(customer.paymentTerms, settings, settings?.defaultCreditTermDays ?? 15)
+              : 0;
+          // Bill the difference so it shows on the outlet's account like any other credit.
+          const orderNumber = await nextDocNumber(tx, `RCR-${yr}`, `RCR-${yr}`, 4);
+          const order = await tx.salesOrder.create({
+            data: {
+              orderNumber,
+              orderType: 'Route Credit',
+              channel: 'Van',
+              tripId: trip.id,
+              routeId: customer.routeId,
+              customerId: customer.id,
+              orderDate: today,
+              deliveryDate: today,
+              paymentType: body.priceDiffPaid === 'Credit' ? 'Credit' : 'Cash',
+              status: 'Delivered',
+              salesRepId: actor.id,
+              salesRepName: actor.name,
+              totalAmount: amount,
+              stockDeducted: true,
+              notes: `Exchange price difference — ${bottles} ea ${prod.name} (${trip.tripNumber})`,
+            },
+          });
+          const invoiceNumber = await nextDocNumber(tx, `INV-${yr}`, `INV-${yr}`, 4);
+          const invoice = await tx.salesInvoice.create({
+            data: {
+              invoiceNumber,
+              orderId: order.id,
+              customerId: customer.id,
+              issueDate: today,
+              dueDate: addDaysIso(today, termDays),
+              subtotal: amount,
+              totalAmount: amount,
+              paidAmount: 0,
+              status: 'Unpaid',
+              customerNameSnapshot: customer.name,
+              customerBillingAddressSnapshot: customer.billingAddress,
+              customerPhoneSnapshot: customer.phone,
+              salesRepName: actor.name,
+              notes: `Exchange price difference — ${trip.tripNumber}`,
+            },
+          });
+          await tx.salesOrder.update({ where: { id: order.id }, data: { invoiceId: invoice.id } });
           await tx.customer.update({
             where: { id: customer.id },
-            data: { outstandingBalance: { increment: fromCents(priceDiffCents) } },
+            data: { outstandingBalance: { increment: amount } },
           });
+          if (body.priceDiffPaid === 'Cash') {
+            await applyCustomerPaymentInTx(
+              tx,
+              {
+                customerId: customer.id,
+                method: 'Cash',
+                amount,
+                allocations: [{ invoiceId: invoice.id, amount }],
+                reference: `Trip ${trip.tripNumber} exchange`,
+                activityModule: 'Van Sales',
+              },
+              actor,
+            );
+          }
         }
         await tx.stockMovement.create({
           data: {
@@ -894,6 +1022,7 @@ export class RouteTripsController {
           refundAmount: isRefund ? fromCents(valueCents) : 0,
           replacementBottles: isReplacement ? bottles : 0,
           priceDifference: fromCents(priceDiffCents),
+          priceDiffPaid: priceDiffCents > 0 ? body.priceDiffPaid : null,
           tripId: id,
           notes: `Collected on van ${trip.vehicle.registrationNumber} (${trip.tripNumber})`,
         },
@@ -908,7 +1037,7 @@ export class RouteTripsController {
       return {
         ok: true,
         message: isReplacement
-          ? `${returnNumber}: ${bottles} ea replaced free${priceDiffCents ? `; shop owes LKR ${fromCents(priceDiffCents).toLocaleString()} price difference (added to their account)` : ''}.`
+          ? `${returnNumber}: ${bottles} ea exchanged${priceDiffCents ? `; price difference LKR ${fromCents(priceDiffCents).toLocaleString()} ${body.priceDiffPaid === 'Cash' ? 'collected in cash' : 'added to the shop\'s credit'}` : ''}.`
           : `${returnNumber} recorded (LKR ${fromCents(valueCents).toLocaleString()} ${isRefund ? 'refunded in cash' : 'credited'}).`,
       };
     });
@@ -1042,7 +1171,13 @@ export class RouteTripsController {
         });
       }
       // ── Per-product count: unreturned stock = sold → one invoice for the day ──
-      let daySale: { orderNumber: string; invoiceNumber: string; totalAmount: number } | null = null;
+      let daySale: {
+        orderNumber: string;
+        invoiceId: string;
+        invoiceNumber: string;
+        totalAmount: number;
+      } | null = null;
+      const discountCents = body.discounts.reduce((s, d) => s + toCents(d.amount), 0);
       const derivedCounts: z.infer<typeof settleSchema>['items'] = [];
       await this.restoreBillSoldStock(tx, id);
       const lorryBillTrip = false;
@@ -1076,6 +1211,9 @@ export class RouteTripsController {
             {
               customerId: body.customerId || undefined,
               paymentMethod: 'Cash',
+              ...(discountCents > 0
+                ? { cartDiscountType: 'amount' as const, cartDiscountValue: fromCents(discountCents) }
+                : {}),
               notes: `Route sales ${trip.tripDate} — ${trip.vehicle.registrationNumber} (${trip.tripNumber})`,
               items: saleItems,
             },
@@ -1088,6 +1226,7 @@ export class RouteTripsController {
           );
           daySale = {
             orderNumber: res.orderNumber,
+            invoiceId: res.invoiceId,
             invoiceNumber: res.invoiceNumber,
             totalAmount: res.totalAmount,
           };
@@ -1233,6 +1372,177 @@ export class RouteTripsController {
 
       let chequesCollected = 0;
       let cashCollected = 0;
+
+      // ── Outlet credit / cheque sales: move that part of the day's sale onto each outlet ──
+      const outletCents = body.outletSales.reduce((s, l) => s + toCents(l.amount), 0);
+      let creditGivenCents = 0;
+      let saleChequesCents = 0;
+      const outletLines: {
+        customerName: string;
+        method: string;
+        amount: number;
+        invoiceNumber: string;
+        chequeNumber?: string;
+      }[] = [];
+      if (outletCents > 0) {
+        if (!daySale) {
+          throw new BadRequestException(
+            'No sale was counted for this trip, so there is nothing to give on credit or take by cheque.',
+          );
+        }
+        const daySaleCents = toCents(daySale.totalAmount);
+        if (outletCents > daySaleCents) {
+          throw new BadRequestException(
+            `Credit and cheque sales (LKR ${fromCents(outletCents).toLocaleString()}) exceed today's sale (LKR ${daySale.totalAmount.toLocaleString()}).`,
+          );
+        }
+        // The day's cash payment shrinks by the part outlets did not pay in cash.
+        const cashPay = await tx.customerPayment.findFirst({
+          where: { reference: daySale.orderNumber, method: 'Cash' },
+          include: { allocations: true },
+        });
+        if (!cashPay) throw new BadRequestException('Day sale payment not found.');
+        const remainingCash = toCents(cashPay.amount) - outletCents;
+        if (remainingCash > 0) {
+          await tx.paymentAllocation.updateMany({
+            where: { paymentId: cashPay.id, invoiceId: daySale.invoiceId },
+            data: { amount: fromCents(remainingCash) },
+          });
+          await tx.customerPayment.update({
+            where: { id: cashPay.id },
+            data: { amount: fromCents(remainingCash) },
+          });
+        } else {
+          await tx.paymentAllocation.deleteMany({ where: { paymentId: cashPay.id } });
+          await tx.customerPayment.delete({ where: { id: cashPay.id } });
+        }
+        const year = new Date().getFullYear();
+        const settings = await tx.systemSetting.findUnique({ where: { id: 'default' } });
+        await tx.customerPayment.create({
+          data: {
+            receiptNumber: await nextDocNumber(tx, `PAY-${year}`, `PAY-${year}`, 3),
+            customerId: cashPay.customerId,
+            date: todayIso(),
+            method: 'Route Credit',
+            amount: fromCents(outletCents),
+            status: 'Posted',
+            collectedBy: actor.name,
+            reference: `Trip ${trip.tripNumber} outlet credit`,
+            allocations: {
+              create: [{ invoiceId: daySale.invoiceId, amount: fromCents(outletCents) }],
+            },
+          },
+        });
+
+        for (const l of body.outletSales) {
+          const customer = await tx.customer.findUnique({ where: { id: l.customerId } });
+          if (!customer) throw new NotFoundException('Outlet not found');
+          if (l.method === 'Cheque') {
+            if (!l.chequeNumber || !l.bankName || !l.chequeDate) {
+              throw new BadRequestException(
+                `Cheque from ${customer.name}: enter cheque number, bank and cheque date.`,
+              );
+            }
+            const dup = await tx.cheque.findFirst({
+              where: { chequeNumber: l.chequeNumber, bankName: l.bankName, status: { not: 'Returned' } },
+            });
+            if (dup) {
+              throw new ConflictException(`Cheque ${l.chequeNumber} (${l.bankName}) is already recorded.`);
+            }
+          }
+          const amount = fromCents(toCents(l.amount));
+          const today = todayIso();
+          const termDays =
+            l.method === 'Credit'
+              ? resolveTermDays(customer.paymentTerms, settings, settings?.defaultCreditTermDays ?? 15)
+              : 0;
+          const orderNumber = await nextDocNumber(tx, `RCR-${year}`, `RCR-${year}`, 4);
+          const order = await tx.salesOrder.create({
+            data: {
+              orderNumber,
+              orderType: 'Route Credit',
+              channel: 'Van',
+              tripId: trip.id,
+              routeId: customer.routeId,
+              customerId: customer.id,
+              orderDate: today,
+              deliveryDate: today,
+              paymentType: l.method === 'Credit' ? 'Credit' : 'Cheque',
+              status: 'Delivered',
+              salesRepId: actor.id,
+              salesRepName: actor.name,
+              totalAmount: amount,
+              stockDeducted: true,
+              notes: `Part of route sale ${daySale.invoiceNumber} (${trip.tripNumber}) taken by ${customer.name}`,
+            },
+          });
+          const invoiceNumber = await nextDocNumber(tx, `INV-${year}`, `INV-${year}`, 4);
+          const invoice = await tx.salesInvoice.create({
+            data: {
+              invoiceNumber,
+              orderId: order.id,
+              customerId: customer.id,
+              issueDate: today,
+              dueDate: addDaysIso(today, termDays),
+              subtotal: amount,
+              totalAmount: amount,
+              paidAmount: 0,
+              status: 'Unpaid',
+              customerNameSnapshot: customer.name,
+              customerBillingAddressSnapshot: customer.billingAddress,
+              customerPhoneSnapshot: customer.phone,
+              salesRepName: actor.name,
+              notes: `Route ${l.method === 'Credit' ? 'credit' : 'cheque'} sale — ${trip.tripNumber}, from ${daySale.invoiceNumber}`,
+            },
+          });
+          await tx.salesOrder.update({ where: { id: order.id }, data: { invoiceId: invoice.id } });
+          await tx.customer.update({
+            where: { id: customer.id },
+            data: { outstandingBalance: { increment: amount } },
+          });
+          if (l.method === 'Cheque') {
+            const res = await applyCustomerPaymentInTx(
+              tx,
+              {
+                customerId: customer.id,
+                method: 'Cheque',
+                amount,
+                allocations: [{ invoiceId: invoice.id, amount }],
+                reference: `CHQ ${l.chequeNumber} · ${l.bankName}`,
+                activityModule: 'Van Sales',
+              },
+              actor,
+            );
+            await tx.cheque.create({
+              data: {
+                chequeNumber: l.chequeNumber!,
+                bankName: l.bankName!,
+                branch: l.branch ?? '',
+                chequeDate: l.chequeDate!,
+                receivedDate: today,
+                amount,
+                customerId: customer.id,
+                paymentId: res.payment.id,
+                routeId: customer.routeId,
+                tripId: id,
+                collectedBy: actor.name,
+              },
+            });
+            saleChequesCents += toCents(amount);
+          } else {
+            creditGivenCents += toCents(amount);
+          }
+          outletLines.push({
+            customerName: customer.name,
+            method: l.method,
+            amount,
+            invoiceNumber,
+            chequeNumber: l.chequeNumber,
+          });
+        }
+      }
+
+      const collectionLines: { customerName: string; method: string; amount: number; chequeNumber?: string }[] = [];
       for (const c of body.collections) {
         const customer = await tx.customer.findUnique({ where: { id: c.customerId } });
         if (!customer) throw new NotFoundException('Collection customer not found');
@@ -1285,14 +1595,129 @@ export class RouteTripsController {
         } else {
           cashCollected += toCents(c.amount);
         }
+        collectionLines.push({
+          customerName: customer.name,
+          method: c.method,
+          amount: fromCents(toCents(c.amount)),
+          chequeNumber: c.chequeNumber,
+        });
       }
 
       const expectedCashCents = await computeTripExpectedCashCents(tx, id);
+      let countedCents: number | undefined;
+      if (body.denominations) {
+        countedCents = 0;
+        for (const [note, qty] of Object.entries(body.denominations)) {
+          // "coins" is an amount; every other key is a note value × count
+          countedCents += note === 'coins' ? toCents(qty) : toCents(Number(note) || 0) * Math.round(qty);
+        }
+      }
       const handedInCents =
-        body.cashHandedIn === undefined
-          ? expectedCashCents
-          : toCents(body.cashHandedIn);
+        countedCents ??
+        (body.cashHandedIn === undefined ? expectedCashCents : toCents(body.cashHandedIn));
       const varianceCents = handedInCents - expectedCashCents;
+
+      // ── Variance control: reason above tolerance; shortages need a supervisor ──
+      const toleranceCents = toCents(CASH_VARIANCE_TOLERANCE);
+      if (Math.abs(varianceCents) > toleranceCents) {
+        const label = `${varianceCents < 0 ? 'short' : 'over'} by LKR ${fromCents(Math.abs(varianceCents)).toLocaleString()}`;
+        if (!body.varianceReason) {
+          throw new BadRequestException(`Cash is ${label}. Select a reason for the difference.`);
+        }
+        if (varianceCents < 0) {
+          const canApprove =
+            actor.role === 'Admin' ||
+            actor.permissions.includes('*') ||
+            actor.permissions.includes('trips:approve_variance');
+          if (!canApprove) {
+            throw new ForbiddenException(
+              `Cash is ${label}. A supervisor with "Approve Cash Shortages" must end this day.`,
+            );
+          }
+          if (!body.shortageChargedTo) {
+            throw new BadRequestException('Choose who bears the shortage: driver or company.');
+          }
+        }
+      }
+
+      const tripMoney = await tx.routeTrip.findUniqueOrThrow({
+        where: { id },
+        select: {
+          openingCash: true,
+          expenses: { select: { amount: true, paymentMethod: true, category: true, description: true, paidTo: true } },
+          returns: {
+            select: {
+              returnNumber: true,
+              partyId: true,
+              unit: true,
+              quantity: true,
+              condition: true,
+              creditAmount: true,
+              refundAmount: true,
+              replacementBottles: true,
+              priceDifference: true,
+              priceDiffPaid: true,
+              product: { select: { name: true } },
+            },
+          },
+        },
+      });
+      const cashExpensesCents = tripMoney.expenses
+        .filter((e) => e.paymentMethod === 'Cash')
+        .reduce((s, e) => s + toCents(e.amount), 0);
+      const refundsCents = tripMoney.returns.reduce((s, r) => s + toCents(r.refundAmount), 0);
+      const exchangeCashCents = tripMoney.returns
+        .filter((r) => r.priceDiffPaid === 'Cash')
+        .reduce((s, r) => s + toCents(r.priceDifference), 0);
+      const daySheet = {
+        saleGross: fromCents((daySale ? toCents(daySale.totalAmount) : 0) + discountCents),
+        discountTotal: fromCents(discountCents),
+        saleNet: daySale?.totalAmount ?? 0,
+        saleInvoiceNumber: daySale?.invoiceNumber ?? null,
+        openingCash: toNumber(tripMoney.openingCash),
+        creditGiven: fromCents(creditGivenCents),
+        saleCheques: fromCents(saleChequesCents),
+        collectedCash: fromCents(cashCollected),
+        collectedCheques: fromCents(chequesCollected),
+        cashExpenses: fromCents(cashExpensesCents),
+        cashRefunds: fromCents(refundsCents),
+        exchangeCash: fromCents(exchangeCashCents),
+        expectedCash: fromCents(expectedCashCents),
+        countedCash: fromCents(handedInCents),
+        variance: fromCents(varianceCents),
+        varianceReason: body.varianceReason ?? null,
+        varianceNote: body.varianceNote ?? null,
+        shortageChargedTo: varianceCents < 0 ? (body.shortageChargedTo ?? null) : null,
+        approvedBy: Math.abs(varianceCents) > toleranceCents ? actor.name : null,
+        cashCounted: countedCents !== undefined || body.cashHandedIn !== undefined,
+        denominations: body.denominations ?? null,
+        discounts: body.discounts.map((d) => ({ ...d, amount: fromCents(toCents(d.amount)) })),
+        outletSales: outletLines,
+        collections: collectionLines,
+        expenses: tripMoney.expenses.map((e) => ({
+          category: e.category,
+          description: e.description,
+          paidTo: e.paidTo,
+          method: e.paymentMethod,
+          amount: toNumber(e.amount),
+        })),
+        returns: await Promise.all(
+          tripMoney.returns.map(async (r) => ({
+            returnNumber: r.returnNumber,
+            customerName:
+              (await tx.customer.findUnique({ where: { id: r.partyId }, select: { name: true } }))?.name ?? 'Route customer',
+            productName: r.product.name,
+            quantity: r.quantity,
+            unit: r.unit,
+            condition: r.condition,
+            refund: toNumber(r.refundAmount),
+            credit: toNumber(r.creditAmount),
+            replacedBottles: r.replacementBottles,
+            priceDifference: toNumber(r.priceDifference),
+            priceDiffPaid: r.priceDiffPaid,
+          })),
+        ),
+      };
 
       await tx.routeTrip.update({
         where: { id },
@@ -1302,6 +1727,7 @@ export class RouteTripsController {
           settledBy: actor.name,
           cashHandedIn: fromCents(handedInCents),
           cashVariance: fromCents(varianceCents),
+          daySheet,
           notes: body.notes
             ? [trip.notes, `Settlement: ${body.notes}`].filter(Boolean).join('\n')
             : trip.notes,
@@ -1317,6 +1743,7 @@ export class RouteTripsController {
       return {
         ok: true,
         sale: daySale,
+        daySheet,
         collections: { cash: fromCents(cashCollected), cheques: fromCents(chequesCollected) },
         message: `${trip.vehicle.registrationNumber} day closed.${daySale ? ` Sales ${daySale.invoiceNumber}: LKR ${daySale.totalAmount.toLocaleString()}.` : ''} ${body.carryOver ? 'Kept on lorry' : 'Restocked'} ${restocked} ea${shortage ? `, shortage ${shortage} ea` : ''}${varianceCents ? `, cash variance LKR ${fromCents(varianceCents).toLocaleString()}` : ''}.`,
       };

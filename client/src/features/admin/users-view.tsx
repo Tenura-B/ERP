@@ -75,6 +75,7 @@ const PERMISSION_GROUPS: {
       { key: "trips:read", label: "View Van Trips (all)" },
       { key: "trips:write", label: "Plan, Load & Dispatch Van Trips" },
       { key: "trips:settle", label: "Settle Van Trips (restock & cash)" },
+      { key: "trips:approve_variance", label: "Approve Cash Shortages at End Day" },
       { key: "vansales:write", label: "Van Sales (rep: sell & take returns)" },
     ],
   },

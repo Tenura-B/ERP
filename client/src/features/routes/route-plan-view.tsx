@@ -10,6 +10,7 @@ import { Modal } from "@/components/ui/modal";
 import { Input, Label, Select } from "@/components/ui/form-controls";
 import { cn, formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
 import { vanLoadedBottles } from "@/lib/van-sales-helpers";
+import { tripOnRoute } from "@/lib/route-insights";
 import type { ErpState, Product, RoutePlan, RouteTrip } from "@/types/erp";
 
 
@@ -75,7 +76,7 @@ function buildStats(state: ErpState, route: RoutePlan, from: string, to: string)
   const vehicle = state.vehicles.find((v) => v.id === route.vehicleId);
   const driver =
     state.drivers.find((d) => d.id === vehicle?.driverId) ?? state.drivers.find((d) => d.vehicleId === vehicle?.id);
-  const all = (state.routeTrips ?? []).filter((t) => !!route.vehicleId && t.vehicleId === route.vehicleId && t.status !== "Cancelled");
+  const all = (state.routeTrips ?? []).filter((t) => tripOnRoute(t, route) && t.status !== "Cancelled");
   const trips = all
     .filter((t) => t.tripDate >= from && t.tripDate <= to)
     .sort((a, b) => b.tripDate.localeCompare(a.tripDate) || b.tripNumber.localeCompare(a.tripNumber));
@@ -533,10 +534,16 @@ function RouteForm({
   const { state } = useErp();
   const [fromPlace, setFromPlace] = React.useState(route?.fromPlace ?? route?.name.split(/\s+[–-]\s+/)[0] ?? "");
   const [toPlace, setToPlace] = React.useState(route?.toPlace ?? route?.name.split(/\s+[–-]\s+/)[1] ?? "");
-  const takenVehicles = new Set(state.routePlans?.filter((r) => r.id !== route?.id && r.vehicleId).map((r) => r.vehicleId));
+  
   const [color, setColor] = React.useState(route?.color ?? COLORS[0]);
   const [day, setDay] = React.useState(route?.dayOfWeek ?? "");
   const [vehicleId, setVehicleId] = React.useState(route?.vehicleId ?? "");
+  // A lorry can serve several routes on different days; only block same-day (or "Any day") overlaps.
+  const takenVehicles = new Map(
+    (state.routePlans ?? [])
+      .filter((r) => r.id !== route?.id && r.vehicleId && (!day || !r.dayOfWeek || r.dayOfWeek === day))
+      .map((r) => [r.vehicleId as string, r.name])
+  );
   const [rep, setRep] = React.useState(route?.repName ?? "");
   const [notes, setNotes] = React.useState(route?.notes ?? "");
   const [error, setError] = React.useState("");
@@ -553,7 +560,7 @@ function RouteForm({
   };
 
   return (
-    <Modal open onClose={onClose} size="md" title={route ? "Edit Route" : "New Route"} description="One route per lorry, with its rep and delivery day.">
+    <Modal open onClose={onClose} size="md" title={route ? "Edit Route" : "New Route"} description="Each route has a delivery day. One lorry can run different routes on different days.">
       <form onSubmit={submit} className="space-y-4">
         {error && <p className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</p>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -589,7 +596,7 @@ function RouteForm({
               <option value="">No lorry</option>
               {state.vehicles.map((v) => (
                 <option key={v.id} value={v.id} disabled={takenVehicles.has(v.id)}>
-                  {v.registrationNumber}{takenVehicles.has(v.id) ? " (already on a route)" : ""}
+                  {v.registrationNumber}{takenVehicles.has(v.id) ? ` (on ${takenVehicles.get(v.id)} that day)` : ""}
                 </option>
               ))}
             </Select>

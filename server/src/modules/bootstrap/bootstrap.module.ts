@@ -264,7 +264,7 @@ export class BootstrapController {
                   totalAmount: true,
                 },
               },
-              returns: { select: { creditAmount: true, refundAmount: true } },
+              returns: { select: { creditAmount: true, refundAmount: true, priceDifference: true, priceDiffPaid: true } },
               expenses: { select: { amount: true, paymentMethod: true, category: true } },
             },
             orderBy: [{ tripDate: 'desc' }, { createdAt: 'desc' }],
@@ -466,6 +466,7 @@ export class BootstrapController {
         ...r,
         creditAmount: toNumber(r.creditAmount),
         refundAmount: toNumber(r.refundAmount),
+        priceDifference: toNumber(r.priceDifference),
       })),
       expenses: expenses.map((e) => ({
         ...e,
@@ -486,6 +487,9 @@ export class BootstrapController {
           0,
         );
         const refundCents = t.returns.reduce((s, r) => s + toCents(r.refundAmount), 0);
+        const exchangeCashCents = t.returns
+          .filter((r) => r.priceDiffPaid === 'Cash')
+          .reduce((s, r) => s + toCents(r.priceDifference), 0);
         const expensesCents = t.expenses.reduce((s, e) => s + toCents(e.amount), 0);
         const cashExpensesCents = t.expenses
           .filter((e) => e.paymentMethod === 'Cash')
@@ -500,7 +504,7 @@ export class BootstrapController {
         const netSalesCents = salesCents - returnsCents;
         const grossProfitCents = netSalesCents - cogsCents;
         const expectedCashCents =
-          toCents(t.openingCash) + cashSalesCents - refundCents - cashExpensesCents;
+          toCents(t.openingCash) + cashSalesCents + exchangeCashCents - refundCents - cashExpensesCents;
         return {
           id: t.id,
           tripNumber: t.tripNumber,
@@ -515,6 +519,7 @@ export class BootstrapController {
           openingCash: toNumber(t.openingCash),
           cashHandedIn: toNumber(t.cashHandedIn),
           cashVariance: toNumber(t.cashVariance),
+          daySheet: t.daySheet ?? null,
           startMileage: t.startMileage,
           endMileage: t.endMileage,
           loadedAt: t.loadedAt,

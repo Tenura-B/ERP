@@ -87,6 +87,25 @@ export function weekdayOf(iso: string): string {
   return Number.isNaN(d.getTime()) ? "" : WEEKDAYS[d.getDay()];
 }
 
+/**
+ * A lorry can run different routes on different weekdays, so a trip belongs to a route when
+ * it used that lorry and is named for the route. Older "Daily Route" trips fall back to the weekday.
+ */
+export function tripOnRoute(t: RouteTrip, route: RoutePlan): boolean {
+  // Chosen explicitly when the trip started (may be a one-off day change or a borrowed lorry).
+  if (t.routeName === route.name) return true;
+  if (!route.vehicleId || t.vehicleId !== route.vehicleId) return false;
+  if (t.routeName && t.routeName !== "Daily Route") return false;
+  return !route.dayOfWeek || weekdayOf(t.tripDate) === route.dayOfWeek;
+}
+
+/** The active route a lorry runs on a given date (its weekday route, else an "Any day" route). */
+export function routeForVehicleOn(routes: RoutePlan[], vehicleId: string, date: string): RoutePlan | undefined {
+  const day = date ? weekdayOf(date) : "";
+  const mine = routes.filter((r) => r.vehicleId === vehicleId && r.active);
+  return mine.find((r) => r.dayOfWeek === day) ?? mine.find((r) => !r.dayOfWeek) ?? (day ? undefined : mine[0]);
+}
+
 export function bottlesPerUnit(p: Product | undefined, unit: string): number {
   if (!p) return 1;
   if (unit === "Case") return Math.max(1, p.bottlesPerCase);
@@ -131,7 +150,7 @@ export function buildRouteBrief(state: ErpState, route: RoutePlan, date: string)
   const outletIds = new Set(outlets.map((c) => c.id));
   const customerById = new Map(outlets.map((c) => [c.id, c]));
 
-  const trips = (state.routeTrips ?? []).filter((t) => vehicle && t.vehicleId === vehicle.id);
+  const trips = (state.routeTrips ?? []).filter((t) => tripOnRoute(t, route));
   const openTrip = trips.find((t) => OPEN_TRIP.includes(t.status));
   const dayTrip = trips.find((t) => t.tripDate === date);
 

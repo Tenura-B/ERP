@@ -422,6 +422,21 @@ export function PosView() {
     ? `${state.vehicles.find((v) => v.id === selectedRoute.vehicleId)?.registrationNumber ?? "—"} · ${selectedRoute.name}`
     : "";
 
+  const addToLorryLoad = async () => {
+    setSubmitting("checkout");
+    try {
+      const res = await posCheckout({ ...buildCartPayload(), paymentMethod: "Cash" });
+      if (!res.ok) {
+        setFormError(res.message);
+        return;
+      }
+      resetCartAfterSubmit();
+      setCheckoutSuccess(res.message || `Added to the load list of lorry ${lorryLabel}.`);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleCheckout = () => {
     setFormError(null);
     setHoldSuccess(null);
@@ -429,6 +444,11 @@ export function PosView() {
     setReceiptError(null);
     if (cart.length === 0) {
       setFormError("Add at least one beverage item to the counter cart.");
+      return;
+    }
+    // Lorry load: not a sale, so no invoice and no payment. Straight onto the load list.
+    if (routeId) {
+      void addToLorryLoad();
       return;
     }
     if (paymentMethod === "Credit" && !customerId) {
@@ -1776,8 +1796,8 @@ export function PosView() {
                   </div>
                 </div>
 
-                {/* Payment Method */}
-                <div className="space-y-2.5">
+                {/* Payment Method (not needed for a lorry load) */}
+                <div className={routeId ? "hidden" : "space-y-2.5"}>
                   <Label className="mb-0">Payment Settlement</Label>
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                     {(
