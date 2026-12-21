@@ -35,6 +35,8 @@ export interface InventoryBatch {
   reservedBottles: number;
   damagedBottles: number;
   unitCostPerBottle: number;
+  /** Selling price per bottle when the batch was received. */
+  sellingPricePerBottle?: number | null;
 }
 
 export type StockMovementType =
@@ -236,7 +238,8 @@ export interface OrderStatusHistoryEntry {
 export interface SalesOrder {
   id: string;
   orderNumber: string;
-  orderType: "Quotation" | "Sales Order";
+  /** Lorry Load = POS load request (LRY-); Route Credit = outlet credit / exchange price bill (RCR-). */
+  orderType: "Quotation" | "Sales Order" | "Lorry Load" | "Route Credit";
   channel?: string;
   tripId?: string | null;
   routeId?: string | null;

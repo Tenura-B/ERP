@@ -24,6 +24,11 @@ const statusVariantMap: Record<
   Settled: "success",
   Planned: "secondary",
   Loaded: "navy",
+  "Loaded on Lorry": "navy",
+  "Waiting to Load": "warning",
+  "Sold on Route": "success",
+  "Route Credit": "purple",
+  "Price Increase": "purple",
   Returned: "warning",
   // In-progress / Pending
   "In Transit": "default",

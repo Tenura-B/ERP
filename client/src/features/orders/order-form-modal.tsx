@@ -90,7 +90,7 @@ function OrderFormContent({
   const today = localTodayIso();
 
   const [orderType, setOrderType] = React.useState<"Sales Order" | "Quotation">(
-    editingOrder?.orderType ?? "Sales Order"
+    editingOrder?.orderType === "Quotation" ? "Quotation" : "Sales Order"
   );
   const [initialStatus, setInitialStatus] = React.useState<
     "Confirmed" | "Pending Confirmation" | "Draft"

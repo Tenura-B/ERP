@@ -399,8 +399,8 @@ function Th({ children, right, hide }: { children?: React.ReactNode; right?: boo
 
 function TableShell({ children }: { children: React.ReactNode }) {
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200">
-      <table className="w-full text-sm [&_tbody]:divide-y [&_tbody]:divide-slate-100 [&_tbody_td]:px-4 [&_tbody_td]:py-3 [&_tbody_td]:align-top [&_thead]:bg-slate-50">{children}</table>
+    <div className="table-scroll max-h-[65vh] overflow-auto rounded-xl border border-slate-200">
+      <table className="w-full text-sm [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_tbody]:divide-y [&_tbody]:divide-slate-100 [&_tbody_td]:px-4 [&_tbody_td]:py-3 [&_tbody_td]:align-top [&_thead]:bg-slate-50">{children}</table>
     </div>
   );
 }

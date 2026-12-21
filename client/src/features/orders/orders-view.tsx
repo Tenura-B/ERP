@@ -22,6 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/form-controls";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { isLorryLoad, lorryKind, orderStatusLabel } from "@/lib/order-status";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
 import { SamsonsInvoiceDocument } from "@/components/invoices/samsons-invoice-document";
@@ -52,6 +53,7 @@ type ViewId =
   | "unpaid"
   | "overdue"
   | "quotations"
+  | "lorry"
   | "cancelled";
 
 const PAYMENT_TONE: Record<PaymentState, string> = {
@@ -168,9 +170,11 @@ export function OrdersView() {
     (o: SalesOrder, v: ViewId) => {
       switch (v) {
         case "confirm":
-          return o.orderType !== "Quotation" && TO_CONFIRM.includes(o.status);
+          return o.orderType !== "Quotation" && !isLorryLoad(o) && TO_CONFIRM.includes(o.status);
         case "complete":
-          return TO_COMPLETE.includes(o.status);
+          return !lorryKind(o) && TO_COMPLETE.includes(o.status);
+        case "lorry":
+          return lorryKind(o) !== null;
         case "unpaid":
           return getBalance(o) > 0;
         case "overdue":
@@ -178,7 +182,7 @@ export function OrdersView() {
         case "quotations":
           return o.orderType === "Quotation" && !CLOSED_NEGATIVE.includes(o.status);
         case "cancelled":
-          return CLOSED_NEGATIVE.includes(o.status);
+          return CLOSED_NEGATIVE.includes(o.status) && orderStatusLabel(o) !== "Loaded on Lorry";
         default:
           return true;
       }
@@ -218,7 +222,7 @@ export function OrdersView() {
     let overdueCount = 0;
     let toConfirm = 0;
     for (const o of state.orders) {
-      if (o.orderType !== "Quotation" && TO_CONFIRM.includes(o.status)) toConfirm++;
+      if (o.orderType !== "Quotation" && !isLorryLoad(o) && TO_CONFIRM.includes(o.status)) toConfirm++;
       if (!isCommercial(o)) continue;
       if (o.orderDate === todayIso) {
         todaySales += o.totalAmount;
@@ -244,6 +248,7 @@ export function OrdersView() {
     { id: "unpaid", label: "Unpaid" },
     { id: "overdue", label: "Overdue" },
     { id: "quotations", label: "Quotations" },
+    { id: "lorry", label: "Lorry" },
     { id: "cancelled", label: "Cancelled" },
   ];
 
@@ -360,7 +365,7 @@ export function OrdersView() {
       key: "status",
       header: "Status",
       sortValue: (o) => o.status,
-      cell: (o) => <StatusBadge status={o.status} />,
+      cell: (o) => <StatusBadge status={orderStatusLabel(o)} />,
     },
     {
       key: "payment",

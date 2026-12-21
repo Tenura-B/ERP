@@ -1,7 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { Search, X } from "lucide-react";
+import { Printer, Search, X } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import type { Customer, Product, RouteTrip, TripDaySheet, Vehicle } from "@/types/erp";
 import { Modal } from "@/components/ui/modal";
@@ -10,6 +10,7 @@ import { Input, Label, Select } from "@/components/ui/form-controls";
 import { formatCurrency, formatNumber, localTodayIso } from "@/lib/utils";
 import { vanAvailableBottles } from "@/lib/van-sales-helpers";
 import { routeForVehicleOn } from "@/lib/route-insights";
+import { printEndDayReport } from "@/lib/end-day-report";
 
 export type UnitName = "Case" | "Carton" | "Pack" | "Bottle";
 
@@ -44,6 +45,12 @@ export function unitPriceFor(p: Product, unit: UnitName, customerId?: string) {
   if (unit === "Carton")
     return p.cartonPrice ?? (p.bottlesPerCarton ?? 1) * p.sellingPricePerBottle;
   return p.sellingPricePerBottle;
+}
+
+/** Product name with its variant, e.g. "Cola 500ml". */
+export function productName(p?: { name: string; variant?: string | null }) {
+  if (!p) return "Product";
+  return p.variant ? `${p.name} ${p.variant}` : p.name;
 }
 
 /** "3 cs + 4 btl" style label. */
@@ -113,7 +120,10 @@ function LoadStockForm({
   trip: RouteTrip | null;
   onClose: () => void;
 }) {
-  const { state, createTrip, loadTrip, getProductStock, createRep } = useErp();
+  const { state, createTrip, loadTrip, unloadTrip, getProductStock, createRep } = useErp();
+  // Open lorry: add more stock, or take some off back to the warehouse.
+  const [mode, setMode] = React.useState<"add" | "reduce">("add");
+  const [reduceQty, setReduceQty] = React.useState<Record<string, { cs: string; btl: string }>>({});
   const [newRepOpen, setNewRepOpen] = React.useState(false);
   const [newRepName, setNewRepName] = React.useState("");
   const [repBusy, setRepBusy] = React.useState(false);
@@ -140,7 +150,7 @@ function LoadStockForm({
     (p) =>
       p.active &&
       (!search ||
-        `${p.name} ${p.sku} ${p.brand}`.toLowerCase().includes(search.toLowerCase()))
+        `${p.name} ${p.variant ?? ""} ${p.sku} ${p.brand}`.toLowerCase().includes(search.toLowerCase()))
   );
   const productById = new Map(state.products.map((p) => [p.id, p]));
 
@@ -151,6 +161,41 @@ function LoadStockForm({
   const casesNew = Object.values(qty).reduce((s, v) => s + (Number(v) || 0), 0);
   const totalCases = casesOnBoard + casesNew;
   const over = totalCases > vehicle.capacityCases;
+
+  // Reduce mode: what is on the lorry now, per product.
+  const onLorry = new Map<string, number>();
+  for (const r of trip?.stock ?? [])
+    onLorry.set(r.productId, (onLorry.get(r.productId) ?? 0) + Math.max(0, Math.min(vanAvailableBottles(r), r.loadedBottles)));
+  const reduceRows = Array.from(onLorry.entries())
+    .filter(([, b]) => b > 0)
+    .map(([pid, b]) => ({ p: productById.get(pid), pid, onBoard: b }))
+    .filter(({ p }) => !search || `${p?.name ?? ""} ${p?.variant ?? ""} ${p?.sku ?? ""}`.toLowerCase().includes(search.toLowerCase()));
+  const reduceBottles = (pid: string) => {
+    const v = reduceQty[pid];
+    const p = productById.get(pid);
+    return bottlesFor(p, "Case", Number(v?.cs) || 0) + bottlesFor(p, "Bottle", Number(v?.btl) || 0);
+  };
+  const reduceTotal = Array.from(onLorry.keys()).reduce((s, pid) => s + reduceBottles(pid), 0);
+
+  const submitReduce = async () => {
+    if (!trip) return;
+    const items: { productId: string; unit: string; quantity: number }[] = [];
+    for (const pid of onLorry.keys()) {
+      const b = reduceBottles(pid);
+      if (b <= 0) continue;
+      if (b > (onLorry.get(pid) ?? 0)) {
+        const p = productById.get(pid);
+        return setError(`Only ${caseLabel(onLorry.get(pid) ?? 0, p)} of ${productName(p)} is on the lorry.`);
+      }
+      items.push({ productId: pid, unit: "Bottle", quantity: b });
+    }
+    if (!items.length) return setError("Enter how much to take off the lorry.");
+    setBusy(true);
+    const res = await unloadTrip(trip.id, items);
+    setBusy(false);
+    if (!res.ok) return setError(res.message);
+    onClose();
+  };
 
   const saveRep = async () => {
     if (newRepName.trim().length < 2) return setError("Enter the rep name.");
@@ -173,7 +218,7 @@ function LoadStockForm({
     for (const it of items) {
       const p = productById.get(it.productId);
       const avail = Math.floor(getProductStock(it.productId).availableBottles / Math.max(1, p?.bottlesPerCase ?? 1));
-      if (it.quantity > avail) return setError(`Only ${avail} cases of ${p?.name} in the warehouse.`);
+      if (it.quantity > avail) return setError(`Only ${avail} cases of ${productName(p)} in the warehouse.`);
     }
     if (!trip && !driverId) return setError("Select the driver.");
     setBusy(true);
@@ -190,11 +235,30 @@ function LoadStockForm({
       open
       onClose={onClose}
       size="xl"
-      title={trip ? `Add More Stock · ${vehicle.registrationNumber}` : `Load Stock · ${vehicle.registrationNumber}`}
-      description="Enter cases for each product. They are deducted from the warehouse right away."
+      title={trip ? `Add / Reduce Stock · ${vehicle.registrationNumber}` : `Load Stock · ${vehicle.registrationNumber}`}
+      description={
+        mode === "reduce"
+          ? "Enter how much to take off the lorry. It goes back into the warehouse right away."
+          : "Enter cases for each product. They are deducted from the warehouse right away."
+      }
     >
       <div className="space-y-4">
         <ErrorBox message={error} />
+
+        {trip && (
+          <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5">
+            {([["add", "Add stock"], ["reduce", "Reduce stock"]] as const).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => { setMode(k); setError(""); }}
+                className={`cursor-pointer rounded-md px-3 py-1.5 text-xs font-semibold ${mode === k ? (k === "reduce" ? "bg-rose-600 text-white" : "bg-slate-900 text-white") : "text-slate-600 hover:bg-slate-100"}`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {!trip && (
           <div>
@@ -287,6 +351,28 @@ function LoadStockForm({
           </div>
         </div>
 
+        {mode === "reduce" ? (
+          <div className="max-h-[50vh] divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
+            {reduceRows.map(({ p, pid, onBoard }) => {
+              const v = reduceQty[pid] ?? { cs: "", btl: "" };
+              const tooMuch = reduceBottles(pid) > onBoard;
+              const set = (k: "cs" | "btl", val: string) => setReduceQty((q) => ({ ...q, [pid]: { ...v, [k]: val } }));
+              return (
+                <div key={pid} className="flex items-center gap-3 px-3 py-2">
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-sm font-medium text-slate-900">{productName(p)}</div>
+                    <div className={`text-[11px] ${tooMuch ? "text-rose-600" : "text-slate-500"}`}>
+                      {caseLabel(onBoard, p)} on the lorry
+                    </div>
+                  </div>
+                  <NumInput className="w-20" value={v.cs} onChange={(x) => set("cs", x)} placeholder="cs" />
+                  <NumInput className="w-20" value={v.btl} onChange={(x) => set("btl", x)} placeholder="btl" />
+                </div>
+              );
+            })}
+            {reduceRows.length === 0 && <p className="py-6 text-center text-xs text-slate-400">Nothing on the lorry to reduce.</p>}
+          </div>
+        ) : (
         <div className="max-h-[50vh] divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
           {products.map((p) => {
             const avail = Math.floor(getProductStock(p.id).availableBottles / Math.max(1, p.bottlesPerCase));
@@ -294,7 +380,7 @@ function LoadStockForm({
             return (
               <div key={p.id} className="flex items-center gap-3 px-3 py-2">
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium text-slate-900">{p.name}</div>
+                  <div className="truncate text-sm font-medium text-slate-900">{productName(p)}</div>
                   <div className={`text-[11px] ${want > avail ? "text-rose-600" : "text-slate-500"}`}>
                     {avail} cases in warehouse
                   </div>
@@ -306,11 +392,167 @@ function LoadStockForm({
           })}
           {products.length === 0 && <p className="py-6 text-center text-xs text-slate-400">No products found.</p>}
         </div>
+        )}
 
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onClose}>Cancel</Button>
-          <Button onClick={submit} disabled={busy || over || casesNew <= 0}>
-            {busy ? "Loading…" : `Load ${formatNumber(casesNew)} Cases`}
+          {mode === "reduce" ? (
+            <Button variant="destructive" onClick={submitReduce} disabled={busy || reduceTotal <= 0}>
+              {busy ? "Saving…" : "Take Off Lorry"}
+            </Button>
+          ) : (
+            <Button onClick={submit} disabled={busy || over || casesNew <= 0}>
+              {busy ? "Loading…" : `Load ${formatNumber(casesNew)} Cases`}
+            </Button>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ─── Edit the POS load list, then load the lorry ───────────────────────────
+
+export function EditLoadListModal({
+  route,
+  vehicle,
+  need,
+  trip,
+  onClose,
+  onLoaded,
+}: {
+  route: { id: string; name: string } | null;
+  vehicle?: Vehicle;
+  /** Billed load list: [productId, bottles]. */
+  need: [string, number][];
+  /** Open trip of this lorry (stock already on board counts toward capacity). */
+  trip: RouteTrip | null;
+  onClose: () => void;
+  onLoaded: (message: string) => void;
+}) {
+  if (!route || !vehicle) return null;
+  return <EditLoadListForm key={route.id} route={route} vehicle={vehicle} need={need} trip={trip} onClose={onClose} onLoaded={onLoaded} />;
+}
+
+function EditLoadListForm({
+  route,
+  vehicle,
+  need,
+  trip,
+  onClose,
+  onLoaded,
+}: {
+  route: { id: string; name: string };
+  vehicle: Vehicle;
+  need: [string, number][];
+  trip: RouteTrip | null;
+  onClose: () => void;
+  onLoaded: (message: string) => void;
+}) {
+  const { state, loadLorryBills, getProductStock } = useErp();
+  const productById = new Map(state.products.map((p) => [p.id, p]));
+  const [rows, setRows] = React.useState(() =>
+    need.map(([pid, b]) => {
+      const bpc = Math.max(1, productById.get(pid)?.bottlesPerCase ?? 1);
+      return { pid, cs: String(Math.floor(b / bpc)), btl: b % bpc ? String(b % bpc) : "" };
+    })
+  );
+  const [addId, setAddId] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+
+  const bottlesOf = (r: { pid: string; cs: string; btl: string }) => {
+    const p = productById.get(r.pid);
+    return bottlesFor(p, "Case", Number(r.cs) || 0) + bottlesFor(p, "Bottle", Number(r.btl) || 0);
+  };
+  const setRow = (pid: string, patch: Partial<{ cs: string; btl: string }>) =>
+    setRows((rs) => rs.map((r) => (r.pid === pid ? { ...r, ...patch } : r)));
+
+  const casesOnBoard = (trip?.stock ?? []).reduce(
+    (s, r) => s + Math.max(0, vanAvailableBottles(r)) / Math.max(1, productById.get(r.productId)?.bottlesPerCase ?? 1),
+    0
+  );
+  const casesNew = rows.reduce((s, r) => s + bottlesOf(r) / Math.max(1, productById.get(r.pid)?.bottlesPerCase ?? 1), 0);
+  const over = casesOnBoard + casesNew > vehicle.capacityCases + 1e-9;
+  const addable = state.products.filter((p) => p.active && !rows.some((r) => r.pid === p.id));
+
+  const submit = async () => {
+    const items = rows.map((r) => ({ productId: r.pid, bottles: bottlesOf(r) })).filter((i) => i.bottles > 0);
+    if (!items.length) return setError("The load list is empty. Add at least one product.");
+    for (const it of items) {
+      const p = productById.get(it.productId);
+      const avail = getProductStock(it.productId).availableBottles;
+      if (it.bottles > avail) return setError(`Only ${caseLabel(avail, p)} of ${productName(p)} in the warehouse.`);
+    }
+    setBusy(true);
+    const res = await loadLorryBills(route.id, undefined, items);
+    setBusy(false);
+    if (!res.ok) return setError(res.message);
+    onLoaded(res.message);
+    onClose();
+  };
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      size="xl"
+      title={`Edit Load List · ${vehicle.registrationNumber}`}
+      description={`${route.name} · Change quantities, add or remove products, then load. Stock leaves the warehouse only when you press Load.`}
+    >
+      <div className="space-y-4">
+        <ErrorBox message={error} />
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Select className="min-w-0 flex-1" value={addId} onChange={(e) => setAddId(e.target.value)}>
+            <option value="">Add a product…</option>
+            {addable.map((p) => (
+              <option key={p.id} value={p.id}>{productName(p)}</option>
+            ))}
+          </Select>
+          <Button
+            variant="outline"
+            disabled={!addId}
+            onClick={() => { setRows((rs) => [...rs, { pid: addId, cs: "", btl: "" }]); setAddId(""); }}
+          >
+            Add
+          </Button>
+          <div className={`whitespace-nowrap rounded-lg px-3 py-2 text-xs font-semibold tabular-nums ${over ? "bg-rose-50 text-rose-700" : "bg-slate-100 text-slate-700"}`}>
+            {casesOnBoard + casesNew > 0 ? (casesOnBoard + casesNew).toFixed(1) : "0"} / {vehicle.capacityCases} cases
+          </div>
+        </div>
+
+        <div className="max-h-[50vh] divide-y divide-[var(--border)] overflow-y-auto rounded-lg border border-[var(--border)]">
+          {rows.map((r) => {
+            const p = productById.get(r.pid);
+            const avail = getProductStock(r.pid).availableBottles;
+            const short = bottlesOf(r) > avail;
+            return (
+              <div key={r.pid} className="flex items-center gap-2 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-sm font-medium text-slate-900">{productName(p)}</div>
+                  <div className={`text-[11px] ${short ? "text-rose-600" : "text-slate-500"}`}>{caseLabel(avail, p)} in warehouse</div>
+                </div>
+                <NumInput className="w-20" value={r.cs} onChange={(v) => setRow(r.pid, { cs: v })} placeholder="cs" />
+                <NumInput className="w-20" value={r.btl} onChange={(v) => setRow(r.pid, { btl: v })} placeholder="btl" />
+                <button
+                  type="button"
+                  aria-label="Remove"
+                  className="cursor-pointer rounded-md p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                  onClick={() => setRows((rs) => rs.filter((x) => x.pid !== r.pid))}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            );
+          })}
+          {rows.length === 0 && <p className="py-6 text-center text-xs text-slate-400">No products. Add one above.</p>}
+        </div>
+
+        <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button onClick={submit} disabled={busy || over || casesNew <= 0 || vehicle.status === "In Maintenance"}>
+            {busy ? "Loading…" : `Load ${casesNew.toFixed(1).replace(/\.0$/, "")} Cases onto Lorry`}
           </Button>
         </div>
       </div>
@@ -335,7 +577,8 @@ export function EndDayModal({
 
 /** Day summary of a settled trip, built from the saved trip data. */
 export function TripSummaryModal({ trip, onClose }: { trip: RouteTrip | null; onClose: () => void }) {
-  const { state } = useErp();
+  const { state, currentUser } = useErp();
+  const [printMsg, setPrintMsg] = React.useState("");
   if (!trip) return null;
   const productById = new Map(state.products.map((p) => [p.id, p]));
   const m = new Map<string, { productId: string; loaded: number; left: number; damaged: number }>();
@@ -369,7 +612,7 @@ export function TripSummaryModal({ trip, onClose }: { trip: RouteTrip | null; on
             {rows.length === 0 && <p className="px-4 py-6 text-center text-xs text-slate-400">No stock on this trip.</p>}
             {rows.map((r) => (
               <div key={r.productId} className="grid grid-cols-[1.6fr_1fr_1fr_1fr] gap-3 px-4 py-2.5 tabular-nums">
-                <span className="truncate font-medium text-slate-900">{r.p?.name ?? "Product"}</span>
+                <span className="truncate font-medium text-slate-900">{productName(r.p)}</span>
                 <span className="text-right">{caseLabel(r.loaded, r.p)}</span>
                 <span className="text-right text-emerald-700">{caseLabel(r.sold, r.p)}</span>
                 <span className="text-right">{caseLabel(r.left, r.p)}</span>
@@ -382,13 +625,80 @@ export function TripSummaryModal({ trip, onClose }: { trip: RouteTrip | null; on
           <Stat label="Expenses" value={formatCurrency(sm.expenses)} />
           <Stat label="Net profit" value={formatCurrency(sm.netProfit)} tone={sm.netProfit < 0 ? "bad" : "good"} />
         </div>
+        <TripReturnsSummary trip={trip} />
         {trip.daySheet && <DaySheetView sheet={trip.daySheet} />}
+        {printMsg && <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">{printMsg}</p>}
         <div className="flex justify-end gap-2 border-t border-slate-100 pt-4 print:hidden">
-          {trip.daySheet && <Button variant="outline" onClick={() => window.print()}>Print</Button>}
+          <Button
+            variant="outline"
+            onClick={() => {
+              const ok = printEndDayReport(trip, state, currentUser?.name);
+              setPrintMsg(ok ? "" : "The report window was blocked. Allow pop-ups for this site and try again.");
+            }}
+          >
+            <Printer className="mr-1.5 h-4 w-4" /> Print Day Report
+          </Button>
           <Button onClick={onClose}>Done</Button>
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Day total of everything the lorry took back, plus the cash from price increases. */
+function TripReturnsSummary({ trip }: { trip: RouteTrip }) {
+  const { state } = useErp();
+  const returns = state.returns.filter((r) => r.tripId === trip.id);
+  if (returns.length === 0) return null;
+  const productById = new Map(state.products.map((p) => [p.id, p]));
+  const btlOf = (r: (typeof returns)[number]) =>
+    r.unit === "Case" ? r.quantity * Math.max(1, productById.get(r.productId)?.bottlesPerCase ?? 1) : r.quantity;
+  const byProduct = new Map<string, { returned: number; exchanged: number }>();
+  for (const r of returns) {
+    const g = byProduct.get(r.productId) ?? { returned: 0, exchanged: 0 };
+    g.returned += btlOf(r);
+    g.exchanged += r.replacementBottles ?? 0;
+    byProduct.set(r.productId, g);
+  }
+  const casesOf = (f: (g: { returned: number; exchanged: number }) => number) =>
+    Array.from(byProduct.entries()).reduce((s, [pid, g]) => s + f(g) / Math.max(1, productById.get(pid)?.bottlesPerCase ?? 1), 0);
+  const priceCash = returns.reduce((s, r) => s + (r.priceDiffPaid === "Cash" ? r.priceDifference ?? 0 : 0), 0);
+  const priceCredit = returns.reduce((s, r) => s + (r.priceDiffPaid === "Credit" ? r.priceDifference ?? 0 : 0), 0);
+  const refunds = returns.reduce((s, r) => s + (r.refundAmount ?? 0), 0);
+  const credits = returns.reduce((s, r) => s + (r.creditAmount ?? 0), 0);
+  return (
+    <div className="space-y-2">
+      <h3 className="text-sm font-bold text-slate-900">Returns</h3>
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Stat label="Taken back" value={`${casesOf((g) => g.returned).toFixed(1)} cs`} />
+        <Stat label="Exchanged" value={`${casesOf((g) => g.exchanged).toFixed(1)} cs`} />
+        <Stat label="Price increase (cash)" value={formatCurrency(priceCash)} tone={priceCash > 0 ? "good" : undefined} />
+        <Stat label="Cash refunds" value={formatCurrency(refunds)} tone={refunds > 0 ? "bad" : undefined} />
+      </div>
+      <div className="overflow-hidden rounded-xl border border-slate-200 text-sm">
+        <div className="grid grid-cols-[1.6fr_1fr_1fr] gap-3 bg-slate-50 px-4 py-2 text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+          <span>Product</span><span className="text-right">Taken back</span><span className="text-right">Exchanged</span>
+        </div>
+        <div className="divide-y divide-slate-100">
+          {Array.from(byProduct.entries()).map(([pid, g]) => {
+            const p = productById.get(pid);
+            return (
+              <div key={pid} className="grid grid-cols-[1.6fr_1fr_1fr] gap-3 px-4 py-2 tabular-nums">
+                <span className="truncate font-medium text-slate-900">{productName(p)}</span>
+                <span className="text-right">{caseLabel(g.returned, p)}</span>
+                <span className="text-right">{g.exchanged ? caseLabel(g.exchanged, p) : "—"}</span>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {(priceCredit > 0 || credits > 0) && (
+        <p className="text-[11px] text-slate-500">
+          {priceCredit > 0 ? `Price increase on credit: ${formatCurrency(priceCredit)}. ` : ""}
+          {credits > 0 ? `Credited to shop accounts: ${formatCurrency(credits)}.` : ""}
+        </p>
+      )}
+    </div>
   );
 }
 
@@ -940,7 +1250,7 @@ function EndDayForm({ trip, onClose, onSettled }: { trip: RouteTrip; onClose: ()
                     {lines.map(({ g, p, bpc, c, sold, value }) => (
                       <div key={g.productId} className="grid grid-cols-2 items-center gap-3 px-4 py-3 hover:bg-slate-50/60 md:grid-cols-[2fr_1fr_1.6fr_1fr_1fr] md:gap-4">
                         <div className="col-span-2 min-w-0 md:col-span-1">
-                          <p className="truncate font-semibold text-slate-900">{p?.name ?? "Product"}</p>
+                          <p className="truncate font-semibold text-slate-900">{productName(p)}</p>
                           <p className="text-[11px] text-slate-400">{bpc} btl / case</p>
                         </div>
                         <p className="text-sm font-bold tabular-nums text-slate-900 md:text-right">
@@ -1067,7 +1377,7 @@ function EndDayForm({ trip, onClose, onSettled }: { trip: RouteTrip; onClose: ()
                 <div className="flex flex-wrap items-end justify-between gap-2">
                   <div>
                     <h3 className="text-base font-bold text-slate-900">Market returns</h3>
-                    <p className="text-xs text-slate-500">Goods outlets gave back. Expired or damaged cases are usually exchanged one-for-one; any price difference is collected in cash or put on the outlet&apos;s credit.</p>
+                    <p className="text-xs text-slate-500">Everything the lorry took back today. Expired or damaged stock is exchanged one-for-one; any price increase is collected in cash and added to the cash balance.</p>
                   </div>
                   <Button size="sm" variant="outline" onClick={() => setReturnOpen(true)}>+ Add return</Button>
                 </div>
@@ -1080,7 +1390,7 @@ function EndDayForm({ trip, onClose, onSettled }: { trip: RouteTrip; onClose: ()
                         const per = p?.bottlesPerCase || 0;
                         return (
                           <span key={pid}>
-                            {p?.name ?? "Product"}: <b>{per ? `${Math.floor(b / per)} cs${b % per ? ` ${b % per} btl` : ""}` : `${b} btl`}</b>
+                            {productName(p)}: <b>{per ? `${Math.floor(b / per)} cs${b % per ? ` ${b % per} btl` : ""}` : `${b} btl`}</b>
                           </span>
                         );
                       })}
@@ -1102,7 +1412,7 @@ function EndDayForm({ trip, onClose, onSettled }: { trip: RouteTrip; onClose: ()
                           <p className="truncate font-medium text-slate-900">{state.customers.find((c) => c.id === r.partyId)?.name ?? "Route customer"}</p>
                           <p className="text-[11px] text-slate-400">{r.returnNumber}</p>
                         </div>
-                        <p className="truncate text-slate-700">{r.quantity} {r.unit} {productById.get(r.productId)?.name ?? ""}</p>
+                        <p className="truncate text-slate-700">{(() => { const p = productById.get(r.productId); return `${caseLabel(r.unit === "Case" ? r.quantity * Math.max(1, p?.bottlesPerCase ?? 1) : r.quantity, p)} ${productName(p)}`; })()}</p>
                         <span className={`w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold ${r.condition === "Good" || r.condition === "Sellable" ? "bg-emerald-50 text-emerald-700" : "bg-rose-50 text-rose-700"}`}>{r.condition}</span>
                         <p className="text-right tabular-nums">
                           {(r.refundAmount ?? 0) > 0 ? <span className="text-rose-600">− {formatCurrency(r.refundAmount ?? 0)} cash</span> : r.creditAmount > 0 ? <span className="text-slate-600">{formatCurrency(r.creditAmount)} credit</span> : (r.priceDifference ?? 0) > 0 ? <span className={r.priceDiffPaid === "Cash" ? "text-emerald-600" : "text-amber-600"}>Exchanged · + {formatCurrency(r.priceDifference ?? 0)} {r.priceDiffPaid === "Cash" ? "cash" : "credit"}</span> : <span className="text-slate-400">Exchanged</span>}
@@ -1390,6 +1700,32 @@ function TripExpenseForm({ trip, onClose }: { trip: RouteTrip; onClose: () => vo
 
 // ─── Customer return on the road (rep) ──────────────────────────────────────
 
+function Counter({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
+  const n = Math.max(0, Math.trunc(Number(value) || 0));
+  return (
+    <div>
+      <p className="mb-1 text-xs font-medium text-slate-500">{label}</p>
+      <div className="flex items-center">
+        <button type="button" aria-label={`Less ${label}`} onClick={() => onChange(n > 1 ? String(n - 1) : "")} className="h-11 w-10 shrink-0 cursor-pointer rounded-l-xl border border-slate-200 text-lg font-bold text-slate-600 hover:bg-slate-50">−</button>
+        <Input type="number" inputMode="numeric" min={0} value={value} onChange={(e) => onChange(e.target.value)} className="h-11 min-w-0 flex-1 rounded-none text-center text-lg font-semibold" placeholder="0" />
+        <button type="button" aria-label={`More ${label}`} onClick={() => onChange(String(n + 1))} className="h-11 w-10 shrink-0 cursor-pointer rounded-r-xl border border-slate-200 text-lg font-bold text-slate-600 hover:bg-slate-50">+</button>
+      </div>
+    </div>
+  );
+}
+
+function Step({ no, title, children }: { no: number; title: string; children: React.ReactNode }) {
+  return (
+    <section className="space-y-2.5">
+      <div className="flex items-center gap-2">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-slate-900 text-xs font-bold text-white">{no}</span>
+        <h3 className="text-sm font-semibold text-slate-900">{title}</h3>
+      </div>
+      <div className="pl-8">{children}</div>
+    </section>
+  );
+}
+
 export function VanReturnModal({
   trip,
   customerId,
@@ -1417,202 +1753,244 @@ function VanReturnForm({
   onDone: (message: string) => void;
 }) {
   const { state, vanReturn } = useErp();
-  const [customerId, setCustomerId] = React.useState(initialCustomerId);
+  // No outlet picker: a return is a route return unless opened from a shop's van sale.
+  const customerId = initialCustomerId;
   const [productId, setProductId] = React.useState("");
-  const [qty, setQty] = React.useState("");
+  const [csQty, setCsQty] = React.useState("");
+  const [btlQty, setBtlQty] = React.useState("");
+  const [batchId, setBatchId] = React.useState("");
   const [condition, setCondition] = React.useState<"Good" | "Damaged" | "Expired">("Expired");
   const [settlement, setSettlement] = React.useState<"Credit Account" | "Cash Refund" | "Free Replacement">("Free Replacement");
-  const [originalPrice, setOriginalPrice] = React.useState("");
-  const [diffPaid, setDiffPaid] = React.useState<"Cash" | "Credit">("Cash");
-  const [unit, setUnit] = React.useState<"Case" | "Bottle">("Case");
-  const [batchId, setBatchId] = React.useState("");
+  const [oldPrice, setOldPrice] = React.useState("");
+  const [error, setError] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+
   const product = state.products.find((p) => p.id === productId);
   const productBatches = state.batches
     .filter((b) => b.productId === productId)
     .sort((a, b) => b.expiryDate.localeCompare(a.expiryDate));
-  const bottles = (Number(qty) || 0) * (unit === "Case" ? product?.bottlesPerCase || 1 : 1);
-  const customerPrice = product?.customerPrices?.[customerId];
-  const priceNow = product ? (customerPrice && product.bottlesPerCase ? customerPrice / product.bottlesPerCase : product.sellingPricePerBottle) : 0;
+  const chosenBatch = productBatches.find((b) => b.id === batchId);
+  // Cases and loose bottles can come back together (e.g. 3 cases + 5 bottles).
+  const cs = Math.max(0, Math.trunc(Number(csQty) || 0));
+  const btl = Math.max(0, Math.trunc(Number(btlQty) || 0));
+  const bpc = Math.max(1, product?.bottlesPerCase ?? 1);
+  const bottles = cs * bpc + btl;
+  const n = bottles; // anything entered at all
+  const unit: "Case" | "Bottle" = cs > 0 ? "Case" : "Bottle";
+  const qtyLabel = caseLabel(bottles, product);
+  const isExchange = settlement === "Free Replacement";
+
+  // Price difference is worked out per bottle: (today's bottle price − what they paid) × bottles.
+  // Exchanges are sent as a bottle count so the server uses the same bottle price.
+  const unitWord = "bottle";
+  const unitNow = product?.sellingPricePerBottle ?? 0;
+  const nowPerBottleCents = Math.round(unitNow * 100);
+  const oldUnit = Number(oldPrice) || 0;
+  const oldPerBottleCents = Math.round(oldUnit * 100);
   const priceDiff =
-    settlement === "Free Replacement" && originalPrice !== "" && Number(qty) > 0 && priceNow > Number(originalPrice)
-      ? Math.round((priceNow - Number(originalPrice)) * bottles * 100) / 100
+    isExchange && oldPrice !== "" && n > 0 && nowPerBottleCents > oldPerBottleCents
+      ? ((nowPerBottleCents - oldPerBottleCents) * bottles) / 100
       : 0;
-  const [error, setError] = React.useState("");
-  const [busy, setBusy] = React.useState(false);
+  const returnValue = product
+    ? cs * unitPriceFor(product, "Case", customerId || undefined) + btl * product.sellingPricePerBottle
+    : 0;
+  const oldTooHigh = isExchange && oldPrice !== "" && oldUnit >= unitNow;
+  // Hint: the bottle price when the chosen batch was received.
+  const batchOldBottle = chosenBatch?.sellingPricePerBottle ?? null;
+
+  const setCond = (c: typeof condition) => {
+    setCondition(c);
+    if (c === "Good" && settlement === "Free Replacement") setSettlement(customerId ? "Credit Account" : "Cash Refund");
+    if (c !== "Good") setSettlement("Free Replacement");
+  };
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customerId || !productId || !(Number(qty) > 0)) return setError("Select shop, product and quantity.");
+    if (!productId) return setError("Choose the product that came back.");
+    if (n <= 0) return setError("Enter how many came back.");
+    if (!customerId && settlement === "Credit Account")
+      return setError("Credit needs an outlet. Exchange or refund in cash instead.");
     setBusy(true);
     const res = await vanReturn(trip.id, {
-      customerId,
+      customerId: customerId || undefined,
       productId,
-      unit,
-      quantity: Number(qty),
+      // Exchange: plain bottle count (price difference is per bottle). Refund/credit: cases + loose bottles.
+      unit: isExchange ? "Bottle" : unit,
+      quantity: isExchange ? bottles : unit === "Case" ? cs : btl,
+      looseBottles: !isExchange && unit === "Case" ? btl : 0,
       batchId: batchId || undefined,
       condition,
       settlement,
-      originalUnitPrice: settlement === "Free Replacement" && originalPrice !== "" ? Number(originalPrice) : undefined,
-      priceDiffPaid: diffPaid,
+      originalUnitPrice: priceDiff > 0 ? oldPerBottleCents / 100 : undefined,
+      // Price increase is collected in cash and totalled with the day's returns at End Day.
+      priceDiffPaid: "Cash",
     });
     setBusy(false);
     if (!res.ok) return setError(res.message);
     onDone(res.message);
   };
 
-  const choice = (active: boolean, tone = "slate") =>
-    `rounded-xl border-2 px-3 py-2.5 text-left text-sm transition ${
+  const card = (active: boolean, tone: "sky" | "rose" | "emerald" | "amber" = "sky") =>
+    `w-full cursor-pointer rounded-xl border-2 px-3 py-2.5 text-left text-sm transition ${
       active
-        ? tone === "rose"
-          ? "border-rose-500 bg-rose-50 text-rose-900"
-          : tone === "amber"
-            ? "border-amber-500 bg-amber-50 text-amber-900"
-            : "border-sky-500 bg-sky-50 text-sky-900"
+        ? { sky: "border-sky-500 bg-sky-50 text-sky-900", rose: "border-rose-500 bg-rose-50 text-rose-900", emerald: "border-emerald-500 bg-emerald-50 text-emerald-900", amber: "border-amber-500 bg-amber-50 text-amber-900" }[tone]
         : "border-slate-200 bg-white text-slate-600 hover:border-slate-300"
     }`;
-  const setCond = (c: typeof condition) => {
-    setCondition(c);
-    if (c === "Good" && settlement === "Free Replacement") setSettlement("Credit Account");
-    if (c !== "Good") setSettlement("Free Replacement");
-  };
-  const returnValue = bottles * priceNow;
-  const outlets = state.customers.filter((c) => c.active && c.code !== "CUS-WALKIN");
-  const chosenBatch = productBatches.find((b) => b.id === batchId);
+
+  // Plain-language summary of what saving will do.
+  const summary: string[] = [];
+  if (product && n > 0) {
+    summary.push(`${qtyLabel} of ${productName(product)} (${condition.toLowerCase()}) go onto the lorry and are restocked at End Day.`);
+    if (isExchange) {
+      summary.push(`Give the shop ${qtyLabel} of fresh stock from the lorry, free.`);
+      if (priceDiff > 0) summary.push(`Price increase of ${formatCurrency(priceDiff)} is added to today's returns total at End Day.`);
+    } else if (settlement === "Cash Refund") {
+      summary.push(`Pay the shop about ${formatCurrency(returnValue)} from the lorry cash.`);
+    } else {
+      summary.push(`Reduce what the shop owes by about ${formatCurrency(returnValue)}.`);
+    }
+  }
 
   return (
-    <Modal open onClose={onClose} size="2xl" title="Take a Return" description="Expired or damaged stock from an outlet. Returned goods go onto the lorry and are restocked at End Day.">
+    <Modal open onClose={onClose} size="2xl" title="Take a Return" description="Stock a shop gives back on the route. It goes onto the lorry and is restocked at End Day.">
       <form onSubmit={submit} className="space-y-5">
         <ErrorBox message={error} />
-        <div className="grid gap-5 lg:grid-cols-[1.3fr_1fr]">
+        <div className="grid gap-6 lg:grid-cols-2">
           {/* Left: what came back */}
-          <div className="space-y-5">
-            <section className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">1 · Outlet</p>
-              <OutletSelect value={customerId} onChange={setCustomerId} outlets={outlets} />
-            </section>
-
-            <section className="space-y-3">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">2 · Product &amp; batch</p>
-              <Select value={productId} onChange={(e) => { setProductId(e.target.value); setBatchId(""); }}>
-                <option value="">Select product</option>
+          <div className="space-y-6">
+            <Step no={1} title="What came back?">
+              <Select value={productId} onChange={(e) => { setProductId(e.target.value); setBatchId(""); setOldPrice(""); }}>
+                <option value="">Choose product…</option>
                 {state.products.filter((p) => p.active).map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}{p.variant ? ` · ${p.variant}` : ""} · {p.bottlesPerCase}/case · {formatCurrency(p.sellingPricePerBottle)}/btl
-                  </option>
+                  <option key={p.id} value={p.id}>{productName(p)} · {p.bottlesPerCase}/case</option>
                 ))}
               </Select>
               {product && (
-                <div className="grid grid-cols-3 gap-2 rounded-xl bg-slate-50 p-3 text-xs">
-                  <div><p className="text-slate-400">Variant</p><p className="font-semibold text-slate-800">{product.brand} · {product.variant}</p></div>
-                  <div><p className="text-slate-400">Price / bottle</p><p className="font-semibold text-slate-800">{formatCurrency(product.sellingPricePerBottle)}</p></div>
-                  <div><p className="text-slate-400">Price / case ({product.bottlesPerCase})</p><p className="font-semibold text-slate-800">{formatCurrency(product.wholesalePricePerCase)}</p></div>
-                </div>
+                <p className="mt-1.5 text-xs text-slate-500">
+                  Price now: <b className="text-slate-800">{formatCurrency(unitPriceFor(product, "Case", customerId || undefined))}</b> / case ·{" "}
+                  <b className="text-slate-800">{formatCurrency(product.sellingPricePerBottle)}</b> / bottle
+                </p>
               )}
               {product && (
-                <div>
-                  <Label>Batch</Label>
-                  <Select value={batchId} onChange={(e) => setBatchId(e.target.value)}>
+                <details className="mt-2 rounded-lg border border-slate-200 px-3 py-2 text-xs">
+                  <summary className="cursor-pointer font-medium text-slate-600">
+                    Batch: {chosenBatch ? `${chosenBatch.batchNumber} · exp ${chosenBatch.expiryDate}` : "use the lorry's batch"} <span className="text-slate-400">(optional)</span>
+                  </summary>
+                  <Select className="mt-2" value={batchId} onChange={(e) => setBatchId(e.target.value)}>
                     <option value="">Not sure — use the lorry&apos;s batch</option>
                     {productBatches.map((b) => (
                       <option key={b.id} value={b.id}>
-                        {b.batchNumber} · exp {b.expiryDate}{b.expiryDate < localTodayIso() ? " (expired)" : ""} · cost {formatCurrency(b.unitCostPerBottle)}/btl
+                        {b.batchNumber} · exp {b.expiryDate}{b.expiryDate < localTodayIso() ? " (expired)" : ""}
                       </option>
                     ))}
                   </Select>
-                  {chosenBatch && (
-                    <p className="mt-1 text-[11px] text-slate-500">
-                      Received {chosenBatch.receivedDate} · expires {chosenBatch.expiryDate} · cost {formatCurrency(chosenBatch.unitCostPerBottle)} per bottle
-                    </p>
-                  )}
-                </div>
+                </details>
               )}
-            </section>
+            </Step>
 
-            <section className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">3 · Quantity</p>
-              <div className="flex items-center gap-2">
-                <div className="inline-flex rounded-xl border border-slate-200 p-1">
-                  {(["Case", "Bottle"] as const).map((u) => (
-                    <button key={u} type="button" onClick={() => setUnit(u)}
-                      className={`rounded-lg px-4 py-1.5 text-sm font-semibold ${unit === u ? "bg-slate-900 text-white" : "text-slate-600"}`}>
-                      {u === "Case" ? "Cases" : "Bottles"}
-                    </button>
-                  ))}
-                </div>
-                <Input type="number" min={1} value={qty} onChange={(e) => setQty(e.target.value)} className="h-11 w-32 text-lg font-semibold" placeholder="0" />
-                {product && Number(qty) > 0 && (
-                  <span className="text-sm text-slate-500">= <b className="text-slate-800">{bottles}</b> bottles</span>
-                )}
+            <Step no={2} title="How many?">
+              <div className="grid grid-cols-2 gap-3">
+                <Counter label="Cases" value={csQty} onChange={setCsQty} />
+                <Counter label="Loose bottles" value={btlQty} onChange={setBtlQty} />
               </div>
-            </section>
-          </div>
+              {product && bottles > 0 && (
+                <p className="mt-1.5 text-sm text-slate-500">
+                  Total: <b className="text-slate-800">{qtyLabel}</b>{cs > 0 ? ` = ${bottles} bottles` : ""}
+                  {btl >= bpc && bpc > 1 && <span className="text-amber-700"> · {btl} bottles is more than a case ({bpc})</span>}
+                </p>
+              )}
+            </Step>
 
-          {/* Right: condition & settlement */}
-          <div className="space-y-5 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
-            <section className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">4 · Condition</p>
+            <Step no={3} title="Condition">
               <div className="grid grid-cols-3 gap-2">
-                {(["Expired", "Damaged", "Good"] as const).map((c) => (
-                  <button key={c} type="button" onClick={() => setCond(c)} className={choice(condition === c, c === "Good" ? "slate" : "rose")}>
-                    <span className="font-semibold">{c}</span>
+                {([
+                  ["Expired", "Past its date", "rose"],
+                  ["Damaged", "Broken or leaking", "rose"],
+                  ["Good", "Can be sold again", "emerald"],
+                ] as const).map(([c, hint, tone]) => (
+                  <button key={c} type="button" onClick={() => setCond(c)} className={card(condition === c, tone)}>
+                    <p className="font-semibold">{c}</p>
+                    <p className="text-[11px] opacity-75">{hint}</p>
                   </button>
                 ))}
               </div>
-            </section>
+            </Step>
+          </div>
 
-            <section className="space-y-2">
-              <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">5 · Give the outlet</p>
+          {/* Right: what the shop gets */}
+          <div className="space-y-6 rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+            <Step no={4} title="What does the shop get?">
               <div className="space-y-2">
                 {condition !== "Good" && (
-                  <button type="button" onClick={() => setSettlement("Free Replacement")} className={`${choice(settlement === "Free Replacement")} w-full`}>
-                    <p className="font-semibold">Exchange one-for-one</p>
-                    <p className="text-[11px] opacity-80">Same quantity of fresh stock from the lorry</p>
+                  <button type="button" onClick={() => setSettlement("Free Replacement")} className={card(isExchange)}>
+                    <p className="font-semibold">Exchange — fresh stock</p>
+                    <p className="text-[11px] opacity-80">Give the same quantity of fresh stock from the lorry</p>
                   </button>
                 )}
-                <button type="button" onClick={() => setSettlement("Credit Account")} className={`${choice(settlement === "Credit Account")} w-full`}>
-                  <p className="font-semibold">Credit to outlet account</p>
-                  <p className="text-[11px] opacity-80">Reduces what they owe{returnValue ? ` · about ${formatCurrency(returnValue)}` : ""}</p>
+                <button type="button" onClick={() => setSettlement("Cash Refund")} className={card(settlement === "Cash Refund")}>
+                  <p className="font-semibold">Cash refund{returnValue ? ` · ${formatCurrency(returnValue)}` : ""}</p>
+                  <p className="text-[11px] opacity-80">Paid from the lorry cash</p>
                 </button>
-                <button type="button" onClick={() => setSettlement("Cash Refund")} className={`${choice(settlement === "Cash Refund")} w-full`}>
-                  <p className="font-semibold">Cash refund</p>
-                  <p className="text-[11px] opacity-80">Paid from the lorry cash{returnValue ? ` · about ${formatCurrency(returnValue)}` : ""}</p>
-                </button>
-              </div>
-            </section>
-
-            {settlement === "Free Replacement" && (
-              <section className="space-y-2">
-                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">6 · Price change</p>
-                <Label>Price per bottle the outlet originally paid (LKR)</Label>
-                <Input type="number" min={0} step="0.01" value={originalPrice} onChange={(e) => setOriginalPrice(e.target.value)} placeholder={`Blank if still ${formatCurrency(priceNow)}`} />
-                {priceDiff > 0 && (
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
-                    <p className="text-sm font-semibold text-amber-900">Outlet pays the difference: {formatCurrency(priceDiff)}</p>
-                    <p className="text-[11px] text-amber-700">{bottles} bottles × ({formatCurrency(priceNow)} − {formatCurrency(Number(originalPrice))})</p>
-                    <div className="mt-2 grid grid-cols-2 gap-2">
-                      {(["Cash", "Credit"] as const).map((m) => (
-                        <button key={m} type="button" onClick={() => setDiffPaid(m)} className={choice(diffPaid === m, "amber")}>
-                          <span className="font-semibold">{m === "Cash" ? "Paid now in cash" : "Add to outlet credit"}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                {customerId && (
+                  <button type="button" onClick={() => setSettlement("Credit Account")} className={card(settlement === "Credit Account")}>
+                    <p className="font-semibold">Credit to shop account{returnValue ? ` · ${formatCurrency(returnValue)}` : ""}</p>
+                    <p className="text-[11px] opacity-80">Reduces what they owe</p>
+                  </button>
                 )}
-              </section>
+              </div>
+            </Step>
+
+            {isExchange && product && (
+              <Step no={5} title="Price difference (only if the price went up)">
+                <p className="mb-2 text-xs text-slate-500">
+                  The shop gets fresh stock at today&apos;s price. If they paid less for the old stock, they pay the difference. Leave empty if the price is the same.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <Label>They paid / {unitWord}</Label>
+                    <Input type="number" min={0} step="0.01" value={oldPrice} onChange={(e) => setOldPrice(e.target.value)} placeholder="Same price" className="h-11 text-lg font-semibold" />
+                  </div>
+                  <div>
+                    <Label>Today&apos;s price / {unitWord}</Label>
+                    <div className="flex h-11 items-center rounded-lg border border-slate-200 bg-slate-100 px-3 text-lg font-semibold tabular-nums text-slate-700">{formatCurrency(unitNow)}</div>
+                  </div>
+                </div>
+                {batchOldBottle != null && batchOldBottle < unitNow && (
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    Batch {chosenBatch?.batchNumber} was {formatCurrency(batchOldBottle)} a bottle when it arrived.{" "}
+                    <button type="button" className="cursor-pointer font-semibold text-[var(--primary)] hover:underline" onClick={() => setOldPrice(String(batchOldBottle))}>
+                      Use this price
+                    </button>
+                  </p>
+                )}
+
+                {priceDiff > 0 ? (
+                  <p className="mt-3 rounded-xl bg-white px-3 py-2 text-sm tabular-nums text-slate-700 ring-1 ring-slate-200">
+                    Price increase: {formatCurrency(unitNow - oldUnit)} × {bottles} bottles = <b>{formatCurrency(priceDiff)}</b>
+                    <span className="block text-[11px] text-slate-500">Counted with the day&apos;s returns at End Day.</span>
+                  </p>
+                ) : (
+                  <p className="mt-3 rounded-xl bg-white px-3 py-2 text-sm text-slate-600 ring-1 ring-slate-200">
+                    {oldTooHigh ? "That is not lower than today's price, so " : ""}Straight swap — nothing to pay.
+                  </p>
+                )}
+              </Step>
             )}
           </div>
         </div>
 
-        <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-4">
-          <p className="text-sm text-slate-500">
-            {product && Number(qty) > 0
-              ? `${qty} ${unit === "Case" ? "case(s)" : "bottle(s)"} ${product.name} · ${condition.toLowerCase()} · ${settlement === "Free Replacement" ? "exchanged" : settlement === "Cash Refund" ? "cash refund" : "credited"}`
-              : "Fill in outlet, product and quantity."}
-          </p>
-          <div className="flex gap-2">
-            <Button variant="outline" onClick={onClose}>Cancel</Button>
-            <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Save Return"}</Button>
+        {summary.length > 0 && (
+          <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
+            <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">When you save</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5 text-sm text-slate-700">
+              {summary.map((t) => <li key={t}>{t}</li>)}
+            </ul>
           </div>
+        )}
+
+        <div className="flex justify-end gap-2 border-t border-slate-100 pt-4">
+          <Button variant="outline" onClick={onClose}>Cancel</Button>
+          <Button type="submit" disabled={busy || !productId || n <= 0}>{busy ? "Saving…" : "Save Return"}</Button>
         </div>
       </form>
     </Modal>

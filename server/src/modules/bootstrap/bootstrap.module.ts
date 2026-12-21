@@ -368,6 +368,8 @@ export class BootstrapController {
       batches: batches.map((b) => ({
         ...b,
         unitCostPerBottle: toNumber(b.unitCostPerBottle),
+        sellingPricePerBottle:
+          b.sellingPricePerBottle === null ? null : toNumber(b.sellingPricePerBottle),
       })),
       movements,
       suppliers: suppliers.map((s) => ({

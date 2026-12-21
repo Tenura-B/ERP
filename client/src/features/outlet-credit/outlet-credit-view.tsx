@@ -111,7 +111,8 @@ export function OutletCreditView() {
           <p className="font-medium text-slate-900">{r.customer.name}</p>
           <p className="flex items-center gap-1 text-[11px] text-slate-500">
             {r.routeName && <span className="h-2 w-2 rounded-full" style={{ background: r.routeColor }} />}
-            {r.routeName ?? "No route"} · {r.customer.phone}
+            {r.routeName ?? "No route"}
+            {realPhone(r.customer.phone) && <span className="ml-2">{r.customer.phone}</span>}
           </p>
         </div>
       ),
@@ -214,7 +215,7 @@ function OutletLedger({ row, onClose }: { row: OutletRow; onClose: () => void })
   const c = row.customer;
 
   return (
-    <Modal open onClose={onClose} size="xl" title={c.name} description={`${c.code} · ${c.phone}${row.routeName ? ` · ${row.routeName}` : ""}`}>
+    <Modal open onClose={onClose} size="xl" title={c.name} description={[c.code, realPhone(c.phone) ? c.phone : "", row.routeName ?? ""].filter(Boolean).join(" · ")}>
       <div className="space-y-5">
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <Mini label="Outstanding" value={formatCurrency(row.outstanding)} strong />
@@ -295,4 +296,9 @@ function Mini({ label, value, tone, strong }: { label: string; value: string; to
       <p className={`mt-0.5 truncate text-sm tabular-nums ${strong ? "font-extrabold" : "font-bold"} ${tone === "bad" ? "text-rose-600" : tone === "good" ? "text-emerald-700" : "text-slate-900"}`}>{value}</p>
     </div>
   );
+}
+
+/** Quick-registered outlets have a placeholder phone ("-", "N/A"); only show real numbers. */
+function realPhone(phone?: string | null) {
+  return !!phone && /\d/.test(phone);
 }

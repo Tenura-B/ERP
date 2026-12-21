@@ -25,6 +25,7 @@ import { CollectOrderPaymentModal } from "@/components/payments/collect-order-pa
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form-controls";
 import { StatusBadge } from "@/components/ui/status-badge";
+import { isLorryLoad, lorryKind, orderStatusLabel } from "@/lib/order-status";
 import { getPackagingBottlesPerUnit } from "@/lib/inventory-helpers";
 import { formatCurrency, formatDate } from "@/lib/utils";
 
@@ -219,9 +220,14 @@ function OrderDetailContent({
   const ask = (label: string, next: SalesOrderStatus) => () =>
     setConfirmAction({ label, next });
 
+  // Lorry load requests are handled on Van Stock (Edit list / Load onto lorry), not here.
+  const lorryLoad = isLorryLoad(liveOrder);
+  // Any lorry document (load request, day sale, route credit) skips the customer-order steps.
+  const lorryDoc = lorryKind(liveOrder) !== null;
+
   /** Exactly one obvious next step for the order. */
   let primary: DrawerAction | null = null;
-  if (canWrite) {
+  if (canWrite && !lorryDoc) {
     if (["Draft", "Quotation", "Pending Confirmation"].includes(liveOrder.status)) {
       primary = {
         label: isQuotation ? "Convert to order" : "Confirm order",
@@ -271,7 +277,7 @@ function OrderDetailContent({
   }
 
   const moreActions: DrawerAction[] = [];
-  if (isEditable) {
+  if (isEditable && !lorryDoc) {
     moreActions.push({
       label: "Edit order",
       icon: <Edit3 className="h-3.5 w-3.5" />,
@@ -292,6 +298,7 @@ function OrderDetailContent({
   }
   if (
     canWrite &&
+    !lorryDoc &&
     (liveOrder.status === "Confirmed" || liveOrder.status === "Pending Approval")
   ) {
     moreActions.push({
@@ -301,7 +308,7 @@ function OrderDetailContent({
     });
   }
   // Fallback for older completed orders that never got an invoice.
-  if (canInvoice && !liveOrder.invoiceId && liveOrder.status === "Completed") {
+  if (canInvoice && !lorryDoc && !liveOrder.invoiceId && liveOrder.status === "Completed") {
     moreActions.push({
       label: "Create invoice",
       icon: <Receipt className="h-3.5 w-3.5" />,
@@ -317,7 +324,7 @@ function OrderDetailContent({
   }
   if (canCancel) {
     moreActions.push({
-      label: isQuotation ? "Cancel quotation" : "Cancel order",
+      label: lorryLoad ? "Cancel load request" : isQuotation ? "Cancel quotation" : "Cancel order",
       danger: true,
       onClick: ask("Cancel order", "Cancelled"),
     });
@@ -330,7 +337,7 @@ function OrderDetailContent({
         <div className="rounded-xl border border-slate-200 bg-slate-50/75 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <StatusBadge status={liveOrder.status} />
+              <StatusBadge status={orderStatusLabel(liveOrder)} />
               {isCommercial && (
                 <StatusBadge
                   status={

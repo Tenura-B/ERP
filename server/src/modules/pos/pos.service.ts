@@ -302,6 +302,11 @@ export class PosService {
       },
       orderBy: { createdAt: 'desc' },
     });
+    if (trip?.status === 'On Route') {
+      throw new BadRequestException(
+        `Lorry ${vehicle.registrationNumber} is already loaded (${trip.tripNumber}). End the day before loading it again.`,
+      );
+    }
     if (trip?.status === 'Returned') {
       throw new BadRequestException(
         `${trip.tripNumber} has returned and is waiting to be settled. Settle it before billing this lorry again.`,
@@ -421,6 +426,8 @@ export class PosService {
     routeId: string,
     orderIds: string[] | undefined,
     actor: ActorInfo,
+    /** Edited load list from Van Stock; replaces the billed quantities. */
+    items?: { productId: string; bottles: number }[],
   ) {
     const orders = await tx.salesOrder.findMany({
       where: {
@@ -439,12 +446,25 @@ export class PosService {
       );
     }
     const bottlesByProduct = new Map<string, number>();
-    for (const o of orders) {
-      for (const it of o.items) {
-        bottlesByProduct.set(
-          it.productId,
-          (bottlesByProduct.get(it.productId) ?? 0) + it.quantity * it.bottlesPerUnit,
-        );
+    if (items) {
+      for (const it of items) {
+        if (it.bottles <= 0) continue;
+        const prod = await tx.product.findUnique({ where: { id: it.productId } });
+        if (!prod) throw new NotFoundException('Product not found');
+        if (!prod.active) throw new BadRequestException(`${prod.name} is inactive.`);
+        bottlesByProduct.set(it.productId, (bottlesByProduct.get(it.productId) ?? 0) + it.bottles);
+      }
+      if (!bottlesByProduct.size) {
+        throw new BadRequestException('The load list is empty. Add at least one product.');
+      }
+    } else {
+      for (const o of orders) {
+        for (const it of o.items) {
+          bottlesByProduct.set(
+            it.productId,
+            (bottlesByProduct.get(it.productId) ?? 0) + it.quantity * it.bottlesPerUnit,
+          );
+        }
       }
     }
     const settings = await tx.systemSetting.findUnique({ where: { id: 'default' } });

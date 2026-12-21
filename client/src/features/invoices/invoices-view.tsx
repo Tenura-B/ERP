@@ -25,6 +25,7 @@ import { SamsonsInvoiceDocument } from "@/components/invoices/samsons-invoice-do
 import { buildInvoiceDocData } from "@/lib/samsons-invoice-mapper";
 import { downloadSamsonsInvoicePdf } from "@/lib/samsons-invoice-pdf";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { LORRY_KIND_LABEL, lorryKind, type LorryKind } from "@/lib/order-status";
 
 export function InvoicesView() {
   const { state, hasPermission, createCreditNote, voidInvoice } = useErp();
@@ -65,10 +66,20 @@ export function InvoicesView() {
     ? Math.max(0, selectedCnInvoice.totalAmount - selectedCnInvoice.paidAmount)
     : 0;
 
-  const sectionInvoices = React.useMemo(() => {
-    const lorryOrders = new Set(state.orders.filter((o) => o.routeId).map((o) => o.id));
-    return state.invoices.filter((inv) => lorryOrders.has(inv.orderId) === (source === "Lorry"));
-  }, [state.invoices, state.orders, source]);
+  // Lorry documents: End Day day sales, outlet route credit and exchange price increases.
+  const orderById = React.useMemo(() => new Map(state.orders.map((o) => [o.id, o])), [state.orders]);
+  const tripById = React.useMemo(() => new Map((state.routeTrips ?? []).map((t) => [t.id, t])), [state.routeTrips]);
+  const invoiceKind = React.useCallback(
+    (inv: SalesInvoice): LorryKind | null => {
+      const o = orderById.get(inv.orderId);
+      return lorryKind(o) ?? (o?.routeId ? "sale" : null);
+    },
+    [orderById]
+  );
+  const sectionInvoices = React.useMemo(
+    () => state.invoices.filter((inv) => (invoiceKind(inv) !== null) === (source === "Lorry")),
+    [state.invoices, invoiceKind, source]
+  );
   const otherCount = state.invoices.length - sectionInvoices.length;
 
   const filtered = React.useMemo(() => {
@@ -163,85 +174,92 @@ export function InvoicesView() {
   const invoiceColumns: ColumnDef<SalesInvoice>[] = [
     {
       key: "inv",
-      header: "Invoice #",
-      sortValue: (i) => i.invoiceNumber,
+      header: "Invoice",
+      sortValue: (i) => i.issueDate + i.invoiceNumber,
       cell: (i) => (
-        <div>
-          <p className="font-mono font-semibold text-slate-900">
-            {i.invoiceNumber}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            Issued {formatDate(i.issueDate)}
-          </p>
+        <div className="whitespace-nowrap">
+          <p className="font-mono text-[13px] font-semibold text-slate-900">{i.invoiceNumber}</p>
+          <p className="text-[11px] text-slate-400">{formatDate(i.issueDate)}</p>
         </div>
       ),
     },
     {
       key: "cust",
-      header: "Customer",
+      header: source === "Lorry" ? "Customer / Lorry" : "Customer",
+      sortValue: (i) => i.customerNameSnapshot ?? "",
       cell: (i) => {
         const custName =
           i.customerNameSnapshot ??
           state.customers.find((c) => c.id === i.customerId)?.name ??
           i.customerId;
+        const kind = invoiceKind(i);
+        if (kind) {
+          const o = orderById.get(i.orderId);
+          const trip = o?.tripId ? tripById.get(o.tripId) : undefined;
+          const walkIn = state.customers.find((c) => c.id === i.customerId)?.code === "CUS-WALKIN";
+          return (
+            <div className="min-w-0 max-w-[260px]">
+              <p className="truncate font-medium text-slate-800">{kind === "sale" && walkIn ? "Route sale" : custName}</p>
+              <p className="truncate text-[11px] text-slate-400">
+                <span className={kind === "sale" ? "font-medium text-emerald-700" : "font-medium text-violet-700"}>{LORRY_KIND_LABEL[kind]}</span>
+                {trip ? ` · ${trip.vehicleRegistration} · ${trip.tripNumber}` : ""}
+              </p>
+            </div>
+          );
+        }
         return (
-          <div>
-            <p className="font-medium text-slate-800">{custName}</p>
-            {i.salesRepName && (
-              <p className="text-[11px] text-slate-400">Rep: {i.salesRepName}</p>
-            )}
+          <div className="min-w-0 max-w-[260px]">
+            <p className="truncate font-medium text-slate-800">{custName}</p>
+            {i.salesRepName && <p className="truncate text-[11px] text-slate-400">Rep: {i.salesRepName}</p>}
           </div>
         );
       },
     },
     {
-      key: "due",
-      header: "Due Date",
-      sortValue: (i) => i.dueDate,
-      cell: (i) => formatDate(i.dueDate),
-    },
-    {
       key: "total",
-      header: "Total",
+      header: "Amount",
       align: "right",
       sortValue: (i) => i.totalAmount,
-      cell: (i) => (
-        <span className="font-semibold text-slate-900 tabular-nums">
-          {formatCurrency(i.totalAmount)}
-        </span>
-      ),
-    },
-    {
-      key: "paid",
-      header: "Paid",
-      align: "right",
-      sortValue: (i) => i.paidAmount,
-      cell: (i) => (
-        <span className="text-emerald-700 font-medium tabular-nums">
-          {formatCurrency(i.paidAmount)}
-        </span>
-      ),
+      cell: (i) => {
+        const partly = i.paidAmount > 0 && i.paidAmount < i.totalAmount;
+        return (
+          <div className="whitespace-nowrap tabular-nums">
+            <p className="font-semibold text-slate-900">{formatCurrency(i.totalAmount)}</p>
+            {partly && <p className="text-[11px] text-emerald-700">Paid {formatCurrency(i.paidAmount)}</p>}
+          </div>
+        );
+      },
     },
     {
       key: "balance",
-      header: "Balance Due",
+      header: "Balance",
       align: "right",
-      className: "pr-6",
       sortValue: (i) => Math.max(0, i.totalAmount - i.paidAmount),
-      cell: (i) => (
-        <span className="font-semibold text-amber-700 tabular-nums whitespace-nowrap">
-          {formatCurrency(Math.max(0, i.totalAmount - i.paidAmount))}
-        </span>
-      ),
+      cell: (i) => {
+        const due = i.status === "Voided" ? 0 : Math.max(0, i.totalAmount - i.paidAmount);
+        const sale = invoiceKind(i) === "sale";
+        return (
+          <div className="whitespace-nowrap tabular-nums">
+            {due > 0 ? (
+              <p className="font-semibold text-amber-700">{formatCurrency(due)}</p>
+            ) : (
+              <p className="text-slate-300">—</p>
+            )}
+            <p className={`text-[11px] ${i.status === "Overdue" ? "font-medium text-rose-600" : "text-slate-400"}`}>
+              {sale ? "Settled at End Day" : due > 0 ? `Due ${formatDate(i.dueDate)}` : ""}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: "status",
       header: "Status",
-      className: "pl-6",
+      align: "center",
       sortValue: (i) => i.status,
       cell: (i) => (
         <div className="whitespace-nowrap">
-          <StatusBadge status={i.status} />
+          <StatusBadge status={invoiceKind(i) === "sale" && i.status === "Paid" ? "Settled" : i.status} />
         </div>
       ),
     },
@@ -251,35 +269,39 @@ export function InvoicesView() {
       align: "right",
       cell: (i) => {
         const due = Math.max(0, i.totalAmount - i.paidAmount);
+        // Day sales are settled at End Day, not collected here.
         const canCollectInv =
-          canPay && i.status !== "Voided" && i.status !== "Paid" && due > 0;
+          canPay && invoiceKind(i) !== "sale" && i.status !== "Voided" && i.status !== "Paid" && due > 0;
         return (
-          <div className="flex items-center justify-end gap-1.5 whitespace-nowrap">
+          <div className="flex items-center justify-end gap-1 whitespace-nowrap">
             {canCollectInv && (
-              <Button
-                size="sm"
-                variant="emerald"
+              <button
+                type="button"
+                title={`Collect ${formatCurrency(due)}`}
+                aria-label="Collect payment"
                 onClick={(e) => {
                   e.stopPropagation();
                   setCollectInv(i);
                 }}
+                className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-emerald-600 px-2.5 text-xs font-semibold text-white hover:bg-emerald-700"
               >
                 <Banknote className="h-3.5 w-3.5" />
                 Collect
-              </Button>
+              </button>
             )}
-            <Button
-              size="sm"
-              variant="outline"
+            <button
+              type="button"
+              title="View / print PDF"
+              aria-label="View or print invoice"
               onClick={(e) => {
                 e.stopPropagation();
                 setConfirmVoid(false);
                 setPreviewInv(i);
               }}
+              className="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-800"
             >
-              <Printer className="h-3.5 w-3.5" />
-              Details / PDF
-            </Button>
+              <Printer className="h-4 w-4" />
+            </button>
           </div>
         );
       },

@@ -25,8 +25,8 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
 function Table({ head, children, empty }: { head: string[]; children: React.ReactNode; empty: string }) {
   const rows = React.Children.count(children);
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200">
-      <table className="w-full text-sm">
+    <div className="table-scroll max-h-[55vh] overflow-auto rounded-xl border border-slate-200">
+      <table className="w-full text-sm [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-slate-50">
         <thead className="bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
           <tr>
             {head.map((h, i) => (

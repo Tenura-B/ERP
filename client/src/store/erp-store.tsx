@@ -282,8 +282,17 @@ interface ErpContextValue {
     items?: { productId: string; unit: string; quantity: number }[];
   }) => Promise<ActionResult>;
   createRep: (name: string, email?: string) => Promise<ActionResult>;
-  loadLorryBills: (routeId: string, orderIds?: string[]) => Promise<ActionResult>;
+  loadLorryBills: (
+    routeId: string,
+    orderIds?: string[],
+    items?: { productId: string; bottles: number }[]
+  ) => Promise<ActionResult>;
   loadTrip: (
+    tripId: string,
+    items: { productId: string; unit: string; quantity: number }[]
+  ) => Promise<ActionResult>;
+  /** Take stock off an open trip's lorry back to the warehouse. */
+  unloadTrip: (
     tripId: string,
     items: { productId: string; unit: string; quantity: number }[]
   ) => Promise<ActionResult>;
@@ -317,6 +326,8 @@ interface ErpContextValue {
       productId: string;
       unit: string;
       quantity: number;
+      /** Extra loose bottles on top of whole cases (unit = Case). */
+      looseBottles?: number;
       condition: "Good" | "Damaged" | "Expired";
       settlement: "Credit Account" | "Cash Refund" | "Free Replacement";
       originalUnitPrice?: number;
@@ -931,11 +942,14 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const createRep: ErpContextValue["createRep"] = (name, email) =>
     runMutation("post", "/route-trips/reps", { name, email: email || undefined }, "Rep registered");
 
-  const loadLorryBills: ErpContextValue["loadLorryBills"] = (routeId, orderIds) =>
-    runMutation("post", "/route-trips/load-from-bills", { routeId, orderIds }, "Lorry loaded");
+  const loadLorryBills: ErpContextValue["loadLorryBills"] = (routeId, orderIds, items) =>
+    runMutation("post", "/route-trips/load-from-bills", { routeId, orderIds, items }, "Lorry loaded");
 
   const loadTrip: ErpContextValue["loadTrip"] = (tripId, items) =>
     runMutation("post", `/route-trips/${tripId}/load`, { items }, "Stock issued");
+
+  const unloadTrip: ErpContextValue["unloadTrip"] = (tripId, items) =>
+    runMutation("post", `/route-trips/${tripId}/unload`, { items }, "Stock returned to warehouse");
 
   const tripAction: ErpContextValue["tripAction"] = (tripId, action, body) =>
     runMutation("post", `/route-trips/${tripId}/${action}`, body ?? {}, "Trip updated");
@@ -1199,6 +1213,7 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         createRep,
         loadLorryBills,
         loadTrip,
+        unloadTrip,
         tripAction,
         vanSale,
         vanReturn,

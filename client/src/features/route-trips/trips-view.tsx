@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { Receipt, PackageMinus, PackagePlus, Truck, TrendingUp, Undo2 } from "lucide-react";
+import { PackageMinus, PackagePlus, Pencil, Truck, TrendingUp, Undo2 } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import type { RouteTrip, Vehicle } from "@/types/erp";
 import { PageHeader } from "@/components/ui/page-header";
@@ -14,7 +14,7 @@ import { useLocalTodayIso } from "@/lib/use-local-today";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/utils";
 import { OPEN_TRIP_STATUSES, vanAvailableBottles, vanLoadedBottles } from "@/lib/van-sales-helpers";
-import { caseLabel, EndDayModal, LoadStockModal, TripExpenseModal, TripSummaryModal } from "./trip-modals";
+import { caseLabel, EditLoadListModal, EndDayModal, LoadStockModal, TripSummaryModal } from "./trip-modals";
 
 export function TripsView() {
   const { state, hasPermission, loadLorryBills } = useErp();
@@ -26,7 +26,7 @@ export function TripsView() {
   const [loadFor, setLoadFor] = React.useState<Vehicle | null>(null);
   const [summaryId, setSummaryId] = React.useState<string | null>(null);
   const [endTrip, setEndTrip] = React.useState<RouteTrip | null>(null);
-  const [expenseTrip, setExpenseTrip] = React.useState<RouteTrip | null>(null);
+  const [editLoad, setEditLoad] = React.useState<string | null>(null);
 
   const openTripByVehicle = new Map(
     trips.filter((t) => OPEN_TRIP_STATUSES.includes(t.status)).map((t) => [t.vehicleId, t])
@@ -118,7 +118,10 @@ export function TripsView() {
               <h2 className="text-sm font-semibold text-slate-900">Waiting to be loaded</h2>
               <p className="text-xs text-slate-500">Added at the POS counter. Nothing leaves the warehouse until you press Load.</p>
             </div>
-            {waiting.map(({ route, vehicle, need }) => (
+            {waiting.map(({ route, vehicle, need }) => {
+              // A lorry that is already loaded (on the road) cannot be loaded again until End Day.
+              const onRoad = !!vehicle && openTripByVehicle.get(vehicle.id)?.status === "On Route";
+              return (
               <div key={route.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
@@ -129,17 +132,24 @@ export function TripsView() {
                   <div className="mt-2 flex flex-wrap gap-1.5">
                     {need.map(([pid, b]) => (
                       <span key={pid} className="rounded-full bg-slate-100 px-2.5 py-1 text-xs text-slate-700">
-                        {productById.get(pid)?.name ?? "Item"} <b className="tabular-nums">{caseLabel(b, productById.get(pid))}</b>
+                        {productLabel(productById.get(pid))} <b className="tabular-nums">{caseLabel(b, productById.get(pid))}</b>
                       </span>
                     ))}
                   </div>
                   {!vehicle && <p className="mt-1.5 text-xs font-medium text-rose-600">This route has no lorry. Edit the route in Route Plan and choose one.</p>}
+                  {onRoad && <p className="mt-1.5 text-xs font-medium text-amber-700">This lorry is already loaded. End the day before loading it again.</p>}
                 </div>
-                <Button disabled={!vehicle || vehicle.status === "In Maintenance"} onClick={async () => { const res = await loadLorryBills(route.id); setLoadMsg(res.message); }}>
-                  <PackagePlus className="mr-1.5 h-4 w-4" /> Load onto lorry
-                </Button>
+                <div className="flex w-full gap-2 sm:w-auto">
+                  <Button variant="outline" className="flex-1 whitespace-nowrap sm:flex-none" disabled={!vehicle || onRoad} onClick={() => setEditLoad(route.id)}>
+                    <Pencil className="mr-1.5 h-4 w-4" /> Edit list
+                  </Button>
+                  <Button className="flex-1 whitespace-nowrap sm:flex-none" disabled={!vehicle || onRoad || vehicle.status === "In Maintenance"} onClick={async () => { const res = await loadLorryBills(route.id); setLoadMsg(res.message); }}>
+                    <PackagePlus className="mr-1.5 h-4 w-4" /> Load onto lorry
+                  </Button>
+                </div>
               </div>
-            ))}
+              );
+            })}
           </CardContent>
         </Card>
       )}
@@ -176,8 +186,8 @@ export function TripsView() {
               if (b > 0) lastLeft.set(r.productId, (lastLeft.get(r.productId) ?? 0) + b);
             }
             return (
-              <Card key={v.id} className={trip ? "border-emerald-300" : ""}>
-                <CardContent className="space-y-3 p-4">
+              <Card key={v.id} className={`flex h-full flex-col ${trip ? "border-emerald-300" : ""}`}>
+                <CardContent className="flex flex-1 flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <div className={`rounded-lg p-2 ${trip ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>
@@ -236,20 +246,24 @@ export function TripsView() {
                   )}
 
                   {(canWrite || canSettle) && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      {canWrite && (
-                        <Button className="flex-1" variant={trip ? "outline" : "default"} disabled={v.status === "In Maintenance"} onClick={() => setLoadFor(v)}>
-                          <PackagePlus className="mr-1.5 h-4 w-4" /> {trip ? "Add More Stock" : "Load Stock"}
-                        </Button>
-                      )}
-                      {trip && canWrite && (
-                        <Button variant="outline" size="sm" onClick={() => setExpenseTrip(trip)}>
-                          <Receipt className="mr-1 h-3.5 w-3.5" /> Expenses
+                    <div className="mt-auto grid grid-cols-2 gap-2 pt-1">
+                      {canWrite && !trip && (
+                        <Button
+                          className="col-span-2 w-full min-w-0 whitespace-nowrap"
+                          variant="default"
+                          disabled={v.status === "In Maintenance"}
+                          onClick={() => setLoadFor(v)}
+                        >
+                          <PackagePlus className="mr-1.5 h-4 w-4 shrink-0" /> <span className="truncate">Load Stock</span>
                         </Button>
                       )}
                       {trip && canSettle && (
-                        <Button variant="emerald" size="sm" className="flex-1" onClick={() => setEndTrip(trip)}>
-                          <Undo2 className="mr-1 h-3.5 w-3.5" /> End Day & Restock
+                        <Button
+                          variant="emerald"
+                          className="col-span-2 w-full min-w-0 whitespace-nowrap"
+                          onClick={() => setEndTrip(trip)}
+                        >
+                          <Undo2 className="mr-1.5 h-4 w-4 shrink-0" /> <span className="truncate">End Day</span>
                         </Button>
                       )}
                     </div>
@@ -275,7 +289,19 @@ export function TripsView() {
       <LoadStockModal vehicle={loadFor} trip={loadFor ? openTripByVehicle.get(loadFor.id) ?? null : null} onClose={() => setLoadFor(null)} />
       <EndDayModal trip={endTrip ? trips.find((t) => t.id === endTrip.id) ?? endTrip : null} onClose={() => setEndTrip(null)} onSettled={(id) => setSummaryId(id)} />
       <TripSummaryModal trip={trips.find((t) => t.id === summaryId && t.status === "Settled") ?? null} onClose={() => setSummaryId(null)} />
-      <TripExpenseModal trip={expenseTrip ? trips.find((t) => t.id === expenseTrip.id) ?? expenseTrip : null} onClose={() => setExpenseTrip(null)} />
+      {(() => {
+        const g = waiting.find((w) => w.route.id === editLoad);
+        return (
+          <EditLoadListModal
+            route={g?.route ?? null}
+            vehicle={g?.vehicle}
+            need={g?.need ?? []}
+            trip={g?.vehicle ? openTripByVehicle.get(g.vehicle.id) ?? null : null}
+            onClose={() => setEditLoad(null)}
+            onLoaded={setLoadMsg}
+          />
+        );
+      })()}
     </div>
   );
 }
@@ -328,8 +354,8 @@ function VehicleProfit({ trips, vehicles, today }: { trips: RouteTrip[]; vehicle
         </div>
       </div>
       <Card>
-        <CardContent className="overflow-x-auto p-0">
-          <table className="w-full min-w-[720px] text-sm">
+        <CardContent className="table-scroll max-h-[60vh] overflow-auto p-0">
+          <table className="w-full min-w-[720px] text-sm [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10">
             <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
               <tr>
                 <th className="px-3 py-2.5 text-left">Lorry</th>

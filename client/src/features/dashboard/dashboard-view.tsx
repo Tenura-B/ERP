@@ -626,8 +626,8 @@ export function DashboardView() {
                 No van sales for this period.
               </p>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
+              <div className="table-scroll max-h-[60vh] overflow-auto">
+                <table className="w-full text-xs [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_thead]:bg-white">
                   <thead className="text-slate-500">
                     <tr className="border-b border-[var(--border)]">
                       <th className="py-2 pr-3 text-left font-medium">Vehicle</th>

@@ -7,6 +7,8 @@ import {
   ArrowUpDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -27,6 +29,22 @@ interface DataTableProps<T> {
   emptyMessage?: string;
   compact?: boolean;
   pageSize?: number;
+  /** Max height of the scroll area (rows scroll under a sticky header). Use "none" to disable. */
+  maxHeight?: string;
+}
+
+const PAGE_SIZES = [10, 25, 50, 100];
+
+/** Page numbers to show: first, last, and a window around the current page. */
+function pageList(current: number, total: number): (number | "gap")[] {
+  const pages = new Set([1, total, current - 1, current, current + 1]);
+  const sorted = Array.from(pages).filter((p) => p >= 1 && p <= total).sort((a, b) => a - b);
+  const out: (number | "gap")[] = [];
+  sorted.forEach((p, i) => {
+    if (i > 0 && p - sorted[i - 1] > 1) out.push("gap");
+    out.push(p);
+  });
+  return out;
 }
 
 export function DataTable<T>({
@@ -37,10 +55,17 @@ export function DataTable<T>({
   emptyMessage = "No records match the current filters.",
   compact = false,
   pageSize = 25,
+  maxHeight = "65vh",
 }: DataTableProps<T>) {
   const [sortKey, setSortKey] = React.useState<string | null>(null);
   const [sortDir, setSortDir] = React.useState<"asc" | "desc">("asc");
-  const [page, setPage] = React.useState(1);
+  const [page, setPageState] = React.useState(1);
+  const [rowsPerPage, setRowsPerPage] = React.useState(pageSize);
+  const scrollRef = React.useRef<HTMLDivElement>(null);
+  const setPage = (next: number | ((p: number) => number)) => {
+    setPageState(next);
+    scrollRef.current?.scrollTo({ top: 0 });
+  };
 
   const sortedData = React.useMemo(() => {
     if (!sortKey) return data;
@@ -64,7 +89,7 @@ export function DataTable<T>({
     });
   }, [data, columns, sortKey, sortDir]);
 
-  const effectivePageSize = Math.max(1, pageSize);
+  const effectivePageSize = Math.max(1, rowsPerPage);
   const totalPages = Math.max(1, Math.ceil(sortedData.length / effectivePageSize));
   const safePage = Math.min(page, totalPages);
   const pageStart = (safePage - 1) * effectivePageSize;
@@ -85,10 +110,14 @@ export function DataTable<T>({
 
   return (
     <div className="w-full">
-      <div className="w-full overflow-x-auto print:overflow-visible">
+      <div
+        ref={scrollRef}
+        className="table-scroll w-full overflow-auto print:!max-h-none print:overflow-visible"
+        style={maxHeight === "none" ? undefined : { maxHeight }}
+      >
         <table className="w-full border-collapse text-left text-sm">
-          <thead>
-            <tr className="border-b border-slate-200 bg-slate-50/80 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+          <thead className="sticky top-0 z-10">
+            <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 shadow-[0_1px_0_0_rgb(226_232_240)]">
               {columns.map((col) => {
                 const sortable = Boolean(col.sortValue);
                 const isActive = sortKey === col.key;
@@ -198,38 +227,76 @@ export function DataTable<T>({
         </table>
       </div>
 
-      {sortedData.length > effectivePageSize && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500 no-print">
-          <span className="tabular-nums">
-            Showing {pageStart + 1}–
-            {Math.min(pageStart + effectivePageSize, sortedData.length)} of{" "}
-            {sortedData.length}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              disabled={safePage <= 1}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" />
-              Prev
-            </button>
-            <span className="px-2 font-medium text-slate-700 tabular-nums">
-              Page {safePage} / {totalPages}
+      {sortedData.length > PAGE_SIZES[0] && (
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-slate-100 px-4 py-2.5 text-xs text-slate-500 no-print">
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-1.5">
+              <span>Rows</span>
+              <select
+                value={rowsPerPage}
+                onChange={(e) => { setRowsPerPage(Number(e.target.value)); setPage(1); }}
+                className="h-7 cursor-pointer rounded-md border border-slate-200 bg-white px-1.5 text-xs font-medium text-slate-700"
+              >
+                {Array.from(new Set([...PAGE_SIZES, pageSize])).sort((x, y) => x - y).map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </label>
+            <span className="tabular-nums">
+              {pageStart + 1}–{Math.min(pageStart + effectivePageSize, sortedData.length)} of {sortedData.length}
             </span>
-            <button
-              type="button"
-              disabled={safePage >= totalPages}
-              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-            >
-              Next
-              <ChevronRight className="h-3.5 w-3.5" />
-            </button>
           </div>
+          {totalPages > 1 && (
+            <div className="flex items-center gap-1">
+              <PagerButton label="First page" disabled={safePage <= 1} onClick={() => setPage(1)}>
+                <ChevronsLeft className="h-3.5 w-3.5" />
+              </PagerButton>
+              <PagerButton label="Previous page" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </PagerButton>
+              {pageList(safePage, totalPages).map((p, i) =>
+                p === "gap" ? (
+                  <span key={`gap${i}`} className="px-1 text-slate-400">…</span>
+                ) : (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-current={p === safePage ? "page" : undefined}
+                    onClick={() => setPage(p)}
+                    className={cn(
+                      "h-7 min-w-7 cursor-pointer rounded-md px-2 text-xs font-semibold tabular-nums",
+                      p === safePage ? "bg-slate-900 text-white" : "border border-slate-200 text-slate-700 hover:bg-slate-50"
+                    )}
+                  >
+                    {p}
+                  </button>
+                )
+              )}
+              <PagerButton label="Next page" disabled={safePage >= totalPages} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                <ChevronRight className="h-3.5 w-3.5" />
+              </PagerButton>
+              <PagerButton label="Last page" disabled={safePage >= totalPages} onClick={() => setPage(totalPages)}>
+                <ChevronsRight className="h-3.5 w-3.5" />
+              </PagerButton>
+            </div>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+function PagerButton({ label, disabled, onClick, children }: { label: string; disabled: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      disabled={disabled}
+      onClick={onClick}
+      className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      {children}
+    </button>
   );
 }

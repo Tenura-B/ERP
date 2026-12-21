@@ -76,6 +76,10 @@ const loadFromBillsSchema = z.object({
   routeId: z.string().min(1),
   /** Manual load: only these bills. Leave out for auto load (all waiting bills). */
   orderIds: z.array(z.string().min(1)).optional(),
+  /** Edited load list (bottles per product). Leave out to load exactly what was billed. */
+  items: z
+    .array(z.object({ productId: z.string().min(1), bottles: z.coerce.number().int().min(0) }))
+    .optional(),
 });
 
 const returnTripSchema = z.object({
@@ -108,6 +112,8 @@ const vanReturnSchema = z.object({
   productId: z.string().min(1),
   unit: z.enum(UNITS),
   quantity: z.coerce.number().int().min(1),
+  /** Extra loose bottles on top of whole cases (unit = Case), e.g. 3 cases + 5 bottles. */
+  looseBottles: z.coerce.number().int().min(0).optional().default(0),
   condition: z.enum(['Good', 'Damaged', 'Expired']),
   settlement: z.enum(['Credit Account', 'Cash Refund', 'Free Replacement']).default('Free Replacement'),
   /** Free Replacement only: price per bottle the shop originally paid. */
@@ -497,7 +503,7 @@ export class RouteTripsController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.prisma.$transaction((tx) =>
-      this.pos.loadLorryFromBillsInTx(tx, body.routeId, body.orderIds, actor),
+      this.pos.loadLorryFromBillsInTx(tx, body.routeId, body.orderIds, actor, body.items),
     );
   }
 
@@ -522,7 +528,12 @@ export class RouteTripsController {
   ) {
     {
       const trip = await this.getTripOrThrow(tx, id);
-      if (!['Planned', 'Loaded', 'On Route'].includes(trip.status)) {
+      if (trip.status === 'On Route') {
+        throw new BadRequestException(
+          `${trip.vehicle.registrationNumber} is already loaded (${trip.tripNumber}). End the day before loading it again.`,
+        );
+      }
+      if (!['Planned', 'Loaded'].includes(trip.status)) {
         throw new BadRequestException(
           `Cannot load stock on a ${trip.status} trip.`,
         );
@@ -633,6 +644,93 @@ export class RouteTripsController {
         message: `Stock issued to ${trip.vehicle.registrationNumber} and deducted from inventory.`,
       };
     }
+  }
+
+  // ── Take stock off the lorry back to the warehouse (reduce a load) ─────
+  @RequirePermissions('trips:write')
+  @Post(':id/unload')
+  async unload(
+    @Param('id') id: string,
+    @Body({ schema: loadSchema }) body: z.infer<typeof loadSchema>,
+    @CurrentUser() actor: AuthenticatedUser,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const trip = await this.getTripOrThrow(tx, id);
+      if (!['Planned', 'Loaded', 'On Route'].includes(trip.status)) {
+        throw new BadRequestException(`Cannot reduce stock on a ${trip.status} trip.`);
+      }
+      const bottlesByProduct = new Map<string, number>();
+      for (const line of body.items) {
+        const prod = await tx.product.findUnique({ where: { id: line.productId } });
+        if (!prod) throw new NotFoundException('Product not found');
+        bottlesByProduct.set(
+          prod.id,
+          (bottlesByProduct.get(prod.id) ?? 0) + toBottles(prod, line.unit, line.quantity),
+        );
+      }
+
+      let totalBottles = 0;
+      for (const [productId, bottles] of bottlesByProduct.entries()) {
+        // Lock this product's lorry rows; return the latest-expiring batches first so
+        // the oldest stock stays on the lorry to be sold (FEFO).
+        await tx.$queryRaw`SELECT id FROM \`VanStockItem\` WHERE tripId = ${id} AND productId = ${productId} FOR UPDATE`;
+        const rows = await tx.vanStockItem.findMany({
+          where: { tripId: id, productId },
+          include: { batch: { select: { expiryDate: true } }, product: { select: { name: true } } },
+        });
+        rows.sort((a, b) => b.batch.expiryDate.localeCompare(a.batch.expiryDate));
+        const available = rows.reduce(
+          (s, r) => s + Math.max(0, Math.min(vanAvailableBottles(r), r.loadedBottles)),
+          0,
+        );
+        if (bottles > available) {
+          throw new BadRequestException(
+            `Only ${available} ea of ${rows[0]?.product.name ?? 'this product'} is on the lorry (asked to remove ${bottles} ea).`,
+          );
+        }
+        let remaining = bottles;
+        for (const r of rows) {
+          if (remaining <= 0) break;
+          const take = Math.min(remaining, Math.max(0, Math.min(vanAvailableBottles(r), r.loadedBottles)));
+          if (take <= 0) continue;
+          const newLoaded = r.loadedBottles - take;
+          await tx.vanStockItem.update({
+            where: { id: r.id },
+            data: { loadedBottles: newLoaded, openingBottles: Math.min(r.openingBottles, newLoaded) },
+          });
+          await tx.inventoryBatch.update({
+            where: { id: r.batchId },
+            data: { onHandBottles: { increment: take } },
+          });
+          await tx.stockMovement.create({
+            data: {
+              timestamp: nowTimestamp(),
+              productId,
+              batchId: r.batchId,
+              type: 'VAN_RETURN',
+              quantityBottles: take,
+              reference: trip.tripNumber,
+              note: `Taken off lorry ${trip.vehicle.registrationNumber} back to warehouse (${take} ea)`,
+              performedBy: actor.name,
+            },
+          });
+          remaining -= take;
+        }
+        totalBottles += bottles;
+      }
+
+      await recordActivity(
+        tx,
+        actor,
+        'Van Sales',
+        'Reduced Lorry Stock',
+        `${trip.tripNumber} — ${totalBottles} ea returned from ${trip.vehicle.registrationNumber} to the warehouse`,
+      );
+      return {
+        ok: true,
+        message: `Stock taken off ${trip.vehicle.registrationNumber} and returned to the warehouse.`,
+      };
+    });
   }
 
   // ── Status moves ───────────────────────────────────────────────────────
@@ -826,12 +924,20 @@ export class RouteTripsController {
             },
           });
       if (!customer) throw new NotFoundException('Customer not found');
+      if (
+        !body.customerId &&
+        (body.settlement === 'Credit Account' ||
+          (body.settlement === 'Free Replacement' && body.priceDiffPaid === 'Credit' && body.originalUnitPrice !== undefined))
+      ) {
+        throw new BadRequestException('Credit needs an outlet. Choose the outlet, or exchange / refund in cash.');
+      }
       // Stock loaded from old counter bills was marked sold; it is still on the lorry.
       await this.restoreBillSoldStock(tx, id);
       const prod = await tx.product.findUnique({ where: { id: body.productId } });
       if (!prod) throw new NotFoundException('Product not found');
 
-      const bottles = toBottles(prod, body.unit, body.quantity);
+      const loose = body.unit === 'Case' ? body.looseBottles : 0;
+      const bottles = toBottles(prod, body.unit, body.quantity) + loose;
       const contract = await tx.customerProductPrice.findFirst({
         where: { customerId: customer.id, productId: prod.id },
       });
@@ -840,7 +946,10 @@ export class RouteTripsController {
         body.unit,
         contract ? toNumber(contract.casePrice) : undefined,
       );
-      const grossCents = unitCents * body.quantity;
+      // Loose bottles are valued at the bottle price.
+      const grossCents =
+        unitCents * body.quantity +
+        (loose ? resolveProductUnitPriceCents(prod, 'Bottle', undefined) * loose : 0);
       const valueCents =
         grossCents -
         percentOfCents(grossCents, toNumber(customer.customDiscountPct));
@@ -1012,8 +1121,9 @@ export class RouteTripsController {
           date: todayIso(),
           productId: prod.id,
           batchId,
-          unit: body.unit,
-          quantity: body.quantity,
+          // Mixed cases + bottles are stored as a bottle count.
+          unit: loose ? 'Bottle' : body.unit,
+          quantity: loose ? bottles : body.quantity,
           condition: body.condition,
           reason: body.reason || null,
           restockable: goodCondition,
@@ -1032,7 +1142,7 @@ export class RouteTripsController {
         actor,
         'Van Sales',
         'Van Return',
-        `${returnNumber} on ${trip.tripNumber}: ${body.quantity} ${body.unit} ${prod.name} (${body.condition}) from ${customer.name} — LKR ${fromCents(valueCents).toLocaleString()} ${body.settlement}`,
+        `${returnNumber} on ${trip.tripNumber}: ${body.quantity} ${body.unit}${loose ? ` + ${loose} Bottle` : ''} ${prod.name} (${body.condition}) from ${customer.name} — LKR ${fromCents(valueCents).toLocaleString()} ${body.settlement}`,
       );
       return {
         ok: true,
