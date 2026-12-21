@@ -468,20 +468,30 @@ export class PosService {
     }
     for (const o of orders) {
       const legacy = !!o.invoiceId;
+      const toStatus = legacy ? 'Delivered' : 'Completed';
       await tx.salesOrder.update({
         where: { id: o.id },
         data: legacy
           ? {
               channel: 'Van',
               tripId: van.tripId,
-              status: 'Delivered',
+              status: toStatus,
               stockDeducted: true,
               notes: `Van sale ${van.tripNumber} (${van.vehicleLabel})`,
             }
           : {
-              status: 'Cancelled',
+              // Load request fulfilled: stock is on the lorry. Not a sale (orderType 'Lorry Load').
+              status: toStatus,
               stockDeducted: true,
               notes: `Loaded on lorry ${van.vehicleLabel} (${van.tripNumber}). Not a sale.`,
+              statusHistory: {
+                create: {
+                  fromStatus: o.status,
+                  toStatus,
+                  changedBy: actor.name,
+                  reason: `Loaded on lorry ${van.vehicleLabel} (${van.tripNumber})`,
+                },
+              },
             },
       });
       for (const it of o.items) {
