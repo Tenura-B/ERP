@@ -11,6 +11,7 @@ import { Input, Label, Select } from "@/components/ui/form-controls";
 import { cn, formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
 import { vanLoadedBottles } from "@/lib/van-sales-helpers";
 import { tripOnRoute } from "@/lib/route-insights";
+import { productName } from "@/features/route-trips/trip-modals";
 import type { ErpState, Product, RoutePlan, RouteTrip } from "@/types/erp";
 
 
@@ -372,7 +373,7 @@ function LorryCard({ stats: s, products, active, onSelect }: { stats: RouteStats
           <p className="mt-0.5 text-xs text-slate-400">Nothing loaded</p>
         ) : (
           <p className="mt-0.5 text-xs text-slate-700">
-            {s.onLorry.slice(0, 3).map((l) => `${productById.get(l.productId)?.name ?? "Item"} ${cases(l.bottles, productById.get(l.productId))}`).join(" · ")}
+            {s.onLorry.slice(0, 3).map((l) => `${productName(productById.get(l.productId))} ${cases(l.bottles, productById.get(l.productId))}`).join(" · ")}
             {s.onLorry.length > 3 && <span className="text-slate-400"> +{s.onLorry.length - 3} more</span>}
           </p>
         )}
