@@ -43,6 +43,10 @@ import { useLocalTodayIso } from "@/lib/use-local-today";
 
 type InventoryTab = "stock" | "batches" | "movements";
 
+function productLabel(p: Product) {
+  return p.variant ? `${p.name} ${p.variant}` : p.name;
+}
+
 export function InventoryView() {
   const { state, getProductStock, adjustStock, hasPermission } = useErp();
   const canWrite = hasPermission("inventory:write");
@@ -170,10 +174,10 @@ export function InventoryView() {
     {
       key: "product",
       header: "Product & Brand",
-      sortValue: (p) => p.name,
+      sortValue: (p) => productLabel(p),
       cell: (p) => (
         <div className="max-w-[260px] min-w-0">
-          <p className="truncate font-semibold text-slate-900">{p.name}</p>
+          <p className="font-semibold text-slate-900">{productLabel(p)}</p>
           <p className="truncate text-[11px] text-slate-500">
             {p.brand} · <span className="font-mono">{p.sku}</span> ({p.bottlesPerCase} ea/cs)
           </p>
@@ -322,7 +326,7 @@ export function InventoryView() {
         const prod = state.products.find((p) => p.id === b.productId);
         return (
           <span className="font-medium text-slate-800">
-            {prod?.name ?? b.productId}
+            {prod ? productLabel(prod) : b.productId}
           </span>
         );
       },
@@ -415,7 +419,7 @@ export function InventoryView() {
         const prod = state.products.find((p) => p.id === m.productId);
         return (
           <span className="font-medium text-slate-800">
-            {prod?.name ?? m.productId}
+            {prod ? productLabel(prod) : m.productId}
           </span>
         );
       },
