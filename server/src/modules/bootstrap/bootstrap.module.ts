@@ -251,6 +251,7 @@ export class BootstrapController {
             include: {
               reps: true,
               stock: true,
+              loads: { where: { cancelledAt: null }, include: { items: true }, orderBy: { loadNumber: 'asc' } },
               vehicle: { select: { registrationNumber: true, capacityCases: true } },
               driver: { select: { name: true } },
               orders: {
@@ -260,6 +261,8 @@ export class BootstrapController {
                   customerId: true,
                   orderDate: true,
                   paymentType: true,
+                  orderType: true,
+                  notes: true,
                   salesRepName: true,
                   totalAmount: true,
                 },
@@ -479,11 +482,24 @@ export class BootstrapController {
         let salesCents = 0;
         let creditSalesCents = 0;
         let cashSalesCents = 0;
+        let chequeSalesCents = 0;
+        let exchangeCashSalesCents = 0;
         for (const o of t.orders) {
-          salesCents += toCents(o.totalAmount);
-          if (o.paymentType === 'Credit') creditSalesCents += toCents(o.totalAmount);
+          const cents = toCents(o.totalAmount);
+          const isExchange =
+            o.orderType === 'Route Credit' && (o.notes ?? '').startsWith('Exchange price difference');
+          // Outlet credit and cheque bills are a part of the day sale, which is already in the
+          // total: they only say how that part was paid. Exchange differences are extra income.
+          if (o.orderType !== 'Route Credit' || isExchange) salesCents += cents;
+          if (o.paymentType === 'Credit') creditSalesCents += cents;
+          else if (o.paymentType === 'Cheque') chequeSalesCents += cents;
+          else if (isExchange) exchangeCashSalesCents += cents;
           cashSalesCents += cashByOrder.get(o.orderNumber) ?? 0;
         }
+        const otherSalesCents = Math.max(
+          0,
+          salesCents - cashSalesCents - exchangeCashSalesCents - creditSalesCents - chequeSalesCents,
+        );
         const returnsCents = t.returns.reduce(
           (s, r) => s + toCents(r.creditAmount) + toCents(r.refundAmount),
           0,
@@ -536,12 +552,21 @@ export class BootstrapController {
             ...r,
             unitCostPerBottle: toNumber(r.unitCostPerBottle),
           })),
+          loads: t.loads.map((l) => ({
+            id: l.id,
+            loadNumber: l.loadNumber,
+            loadedAt: l.loadedAt,
+            loadedBy: l.loadedBy,
+            items: l.items.map((i) => ({ productId: i.productId, bottles: i.bottles })),
+          })),
           orderIds: t.orders.map((o) => o.id),
           summary: {
             salesCount: t.orders.length,
             sales: fromCents(salesCents),
-            cashSales: fromCents(cashSalesCents),
+            cashSales: fromCents(cashSalesCents + exchangeCashSalesCents),
             creditSales: fromCents(creditSalesCents),
+            chequeSales: fromCents(chequeSalesCents),
+            otherSales: fromCents(otherSalesCents),
             returns: fromCents(returnsCents),
             cashRefunds: fromCents(refundCents),
             netSales: fromCents(netSalesCents),

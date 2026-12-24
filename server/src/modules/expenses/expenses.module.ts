@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -102,6 +103,17 @@ export class ExpensesController {
     return this.prisma.$transaction(async (tx) => {
       const existing = await tx.expenseRecord.findUnique({ where: { id } });
       if (!existing) throw new NotFoundException('Expense record not found');
+      if (existing.tripId) {
+        // Lock the lorry's day, so an End Day running now cannot close it with this expense half gone.
+        const [trip] = await tx.$queryRaw<{ tripNumber: string; status: string }[]>`
+          SELECT tripNumber, status FROM \`RouteTrip\` WHERE id = ${existing.tripId} FOR UPDATE
+        `;
+        if (trip?.status === 'Settled') {
+          throw new BadRequestException(
+            `This expense belongs to ${trip.tripNumber}, and that day is closed. It cannot be deleted.`,
+          );
+        }
+      }
 
       const amt = toNumber(existing.amount);
       if (existing.vehicleId) {

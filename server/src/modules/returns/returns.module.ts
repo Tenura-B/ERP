@@ -204,8 +204,12 @@ export class ReturnsController {
     @CurrentUser() actor: AuthenticatedUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
-      const ret = await tx.returnRecord.findUnique({ where: { id } });
-      if (!ret) throw new NotFoundException('Return record not found');
+      const found = await tx.returnRecord.findUnique({ where: { id } });
+      if (!found) throw new NotFoundException('Return record not found');
+      if (!found.productId) {
+        throw new BadRequestException(`${found.returnNumber} is a value-only lorry return, so there is no stock to process.`);
+      }
+      const ret = { ...found, productId: found.productId };
       if (ret.resolution !== 'Pending Review') {
         throw new BadRequestException(
           `${ret.returnNumber} has already been resolved (${ret.resolution}).`,

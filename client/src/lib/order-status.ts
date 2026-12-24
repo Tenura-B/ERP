@@ -32,6 +32,29 @@ export function isLorryLoad(o: Pick<SalesOrder, "orderType">) {
 }
 
 /**
+ * Orders to list and count as orders, so a lorry shows one row per day: its actual sale.
+ * Left out:
+ * - Lorry Load requests (LRY-…): stock movement, handled on Van Stock.
+ * - Route Credit bills (RCR-…): outlet credit is already inside the lorry's day sale, and
+ *   both it and exchange price increases are followed up on Invoices and Outlet Credit.
+ */
+export function isListedOrder(o: Pick<SalesOrder, "orderType">) {
+  return !isLorryLoad(o) && o.orderType !== "Route Credit";
+}
+
+/**
+ * Customer to show for an order. A lorry's day sale is not a walk-in sale; the server
+ * only stores that customer as a placeholder.
+ */
+export function orderCustomerLabel(
+  o: OrderLike & Pick<SalesOrder, "customerId">,
+  customer?: { name: string; code: string }
+): string {
+  if (lorryKind(o) === "sale" && customer?.code === "CUS-WALKIN") return "Route sale";
+  return customer?.name ?? o.customerId;
+}
+
+/**
  * Status to show for an order. Lorry documents get lorry wording instead of the
  * customer-order flow; their stored status stays as the server needs it.
  */

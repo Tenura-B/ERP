@@ -13,6 +13,7 @@ import {
   fromCents,
   getBottlesPerUnit,
   nextDocNumber,
+  nextTripLoadNumber,
   nowTimestamp,
   percentOfCents,
   recordActivity,
@@ -282,6 +283,8 @@ export class PosService {
     bottlesByProduct: Map<string, number>,
     useFefo: boolean,
     actor: ActorInfo,
+    /** Load requests this load fulfils (put back to waiting if the load is cancelled). */
+    requestIds: string[],
   ): Promise<VanSaleContext> {
     const route = await tx.routePlan.findUnique({ where: { id: routeId } });
     if (!route) throw new BadRequestException('Selected route no longer exists.');
@@ -302,10 +305,13 @@ export class PosService {
       },
       orderBy: { createdAt: 'desc' },
     });
-    if (trip?.status === 'On Route') {
-      throw new BadRequestException(
-        `Lorry ${vehicle.registrationNumber} is already loaded (${trip.tripNumber}). End the day before loading it again.`,
-      );
+    if (trip) {
+      const [locked] = await tx.$queryRaw<{ status: string }[]>`
+        SELECT status FROM \`RouteTrip\` WHERE id = ${trip.id} FOR UPDATE
+      `;
+      if (locked?.status !== trip.status) {
+        throw new BadRequestException('This lorry was just updated by someone else. Try again.');
+      }
     }
     if (trip?.status === 'Returned') {
       throw new BadRequestException(
@@ -374,6 +380,8 @@ export class PosService {
       });
     }
 
+    const loadNumber = await nextTripLoadNumber(tx, trip, vehicle.registrationNumber);
+    const loadItems: { productId: string; batchId: string; bottles: number }[] = [];
     for (const [productId, bottles] of bottlesByProduct.entries()) {
       const allocations = await allocateFefoBatches(tx, productId, bottles, 'deduct_direct', {
         strict: true,
@@ -403,12 +411,23 @@ export class PosService {
             type: 'VAN_LOAD',
             quantityBottles: -alloc.bottles,
             reference: trip.tripNumber,
-            note: `Issued to lorry ${vehicle.registrationNumber} at billing (${alloc.bottles} ea)`,
+            note: `Issued to lorry ${vehicle.registrationNumber}, Trip ${loadNumber} (${alloc.bottles} ea)`,
             performedBy: actor.name,
           },
         });
+        loadItems.push({ productId, batchId: alloc.batchId, bottles: alloc.bottles });
       }
     }
+    await tx.routeTripLoad.create({
+      data: {
+        tripId: trip.id,
+        loadNumber,
+        loadedAt: now,
+        loadedBy: actor.name,
+        requestIds,
+        items: { create: loadItems },
+      },
+    });
     return {
       tripId: trip.id,
       tripNumber: trip.tripNumber,
@@ -474,6 +493,7 @@ export class PosService {
       bottlesByProduct,
       settings?.fefoEnabled ?? true,
       actor,
+      orders.filter((o) => !o.invoiceId).map((o) => o.id),
     );
     // Old-style lorry bills (already invoiced) are sold on loading. New load requests
     // are not bills: the stock just goes onto the lorry and End Day decides what sold.

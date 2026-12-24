@@ -32,6 +32,7 @@ const CATEGORIES: ExpenseCategory[] = [
 
 export function ExpensesView() {
   const { state, hasPermission, addExpense, deleteExpense } = useErp();
+  const closedTrips = new Set((state.routeTrips ?? []).filter((t) => t.status === "Settled").map((t) => t.id));
   const canWrite = hasPermission("expenses:write");
 
   const [catFilter, setCatFilter] = React.useState("All");
@@ -131,7 +132,9 @@ export function ExpensesView() {
       header: "",
       align: "right",
       cell: (e) =>
-        canWrite ? (
+        e.tripId && closedTrips.has(e.tripId) ? (
+          <span className="text-xs text-slate-500" title="This lorry's day has ended, so its expenses can't be deleted.">Day closed</span>
+        ) : canWrite ? (
           <Button
             size="sm"
             variant="ghost"

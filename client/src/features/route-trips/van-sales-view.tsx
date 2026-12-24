@@ -215,7 +215,7 @@ export function VanSalesView() {
                     </div>
                     <Stepper label="cases" value={x.cs} max={Math.floor((bottles - x.btl) / bpc(p))} onChange={(v) => setQ(p.id, { ...x, cs: v })} />
                     {bpc(p) > 1 && (
-                      <Stepper label="btl" value={x.btl} max={bottles - x.cs * bpc(p)} onChange={(v) => setQ(p.id, { ...x, btl: v })} />
+                      <Stepper label="ea" value={x.btl} max={bottles - x.cs * bpc(p)} onChange={(v) => setQ(p.id, { ...x, btl: v })} />
                     )}
                   </div>
                 );

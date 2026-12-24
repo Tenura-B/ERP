@@ -2,14 +2,15 @@
 
 import * as React from "react";
 import { useSearchParams } from "next/navigation";
-import { Pencil, Plus, Route as RouteIcon, Search, Trash2, Truck, User } from "lucide-react";
+import { Banknote, CreditCard, Landmark, Pencil, Plus, Route as RouteIcon, Search, Trash2, Truck, User, UserRound } from "lucide-react";
 import { useErp } from "@/store/erp-store";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { StatusBadge } from "@/components/ui/status-badge";
 import { Modal } from "@/components/ui/modal";
 import { Input, Label, Select } from "@/components/ui/form-controls";
 import { cn, formatCurrency, formatDate, localTodayIso } from "@/lib/utils";
-import { vanLoadedBottles } from "@/lib/van-sales-helpers";
+import { splitCases, splitLabel, vanLoadedBottles } from "@/lib/van-sales-helpers";
 import { tripOnRoute } from "@/lib/route-insights";
 import { productName } from "@/features/route-trips/trip-modals";
 import type { ErpState, Product, RoutePlan, RouteTrip } from "@/types/erp";
@@ -68,6 +69,8 @@ interface RouteStats {
   sales: number;
   cashSales: number;
   creditSales: number;
+  chequeSales: number;
+  otherSales: number;
   expenses: number;
   profit: number;
   onLorry: OnLorryLine[];
@@ -108,6 +111,8 @@ function buildStats(state: ErpState, route: RoutePlan, from: string, to: string)
     sales: sum((t) => t.summary.sales),
     cashSales: sum((t) => t.summary.cashSales),
     creditSales: sum((t) => t.summary.creditSales),
+    chequeSales: sum((t) => t.summary.chequeSales),
+    otherSales: sum((t) => t.summary.otherSales),
     expenses: sum((t) => t.summary.expenses),
     profit: sum((t) => t.summary.netProfit),
     onLorry,
@@ -143,7 +148,7 @@ function StatusPill({ status }: { status: RunStatus }) {
 // ─── Page ────────────────────────────────────────────────────────────────
 
 type Filter = "All" | "On the road" | "Idle";
-type Tab = "lorry" | "trips";
+type Tab = "money" | "lorry" | "trips";
 
 export function RoutePlanView() {
   const { state, hasPermission, saveRoutePlan, deleteRoutePlan } = useErp();
@@ -157,7 +162,7 @@ export function RoutePlanView() {
   const [query, setQuery] = React.useState("");
   const [filter, setFilter] = React.useState<Filter>("All");
   const [selectedId, setSelectedId] = React.useState<string | null>(() => params.get("route"));
-  const [tab, setTab] = React.useState<Tab>("lorry");
+  const [tab, setTab] = React.useState<Tab>("money");
   const [form, setForm] = React.useState<RoutePlan | "new" | null>(null);
   const [toast, setToast] = React.useState<{ ok: boolean; text: string } | null>(null);
 
@@ -331,7 +336,7 @@ function Metric({ label, value, tone }: { label: string; value: string; tone?: "
 
 function LorryCard({ stats: s, products, active, onSelect }: { stats: RouteStats; products: Product[]; active: boolean; onSelect: () => void }) {
   const productById = new Map(products.map((p) => [p.id, p]));
-  const casesOn = s.onLorry.reduce((a, l) => a + l.bottles / Math.max(1, productById.get(l.productId)?.bottlesPerCase ?? 1), 0);
+  const loaded = splitCases(s.onLorry.map((l) => ({ bottles: l.bottles, bottlesPerCase: productById.get(l.productId)?.bottlesPerCase })));
   return (
     <div
       role="button"
@@ -363,20 +368,29 @@ function LorryCard({ stats: s, products, active, onSelect }: { stats: RouteStats
         <Metric label="Sales" value={formatCurrency(s.sales)} />
         <Metric label="Expenses" value={formatCurrency(s.expenses)} />
         <Metric label="Profit" value={formatCurrency(s.profit)} tone={s.profit < 0 ? "bad" : s.profit > 0 ? "good" : undefined} />
+        <Metric label="Cash" value={formatCurrency(s.cashSales)} />
+        <Metric label="Credit" value={formatCurrency(s.creditSales)} />
+        <Metric label="Cheque" value={formatCurrency(s.chequeSales)} />
       </div>
 
       <div className="mt-4 rounded-xl bg-slate-50 px-3.5 py-3">
-        <p className="text-[10px] font-medium uppercase tracking-wide text-slate-400">
-          Loaded on lorry{casesOn > 0 ? ` · ${casesOn.toFixed(1)} cs` : ""}
-        </p>
-        {s.onLorry.length === 0 ? (
-          <p className="mt-0.5 text-xs text-slate-400">Nothing loaded</p>
-        ) : (
-          <p className="mt-0.5 text-xs text-slate-700">
-            {s.onLorry.slice(0, 3).map((l) => `${productName(productById.get(l.productId))} ${cases(l.bottles, productById.get(l.productId))}`).join(" · ")}
-            {s.onLorry.length > 3 && <span className="text-slate-400"> +{s.onLorry.length - 3} more</span>}
-          </p>
-        )}
+        <div className="flex justify-between gap-2 text-[10px] font-medium uppercase tracking-wide text-slate-400">
+          <span className="truncate">Loaded on lorry{s.onLorry.length > 0 ? ` · ${splitLabel(loaded)}` : ""}</span>
+          {s.onLorry.length > 2 && <span className="shrink-0">+{s.onLorry.length - 2} more</span>}
+        </div>
+        {/* Always two lines tall, so every card is the same height however much is loaded. */}
+        <div className="mt-1 h-8 text-xs leading-4">
+          {s.onLorry.length === 0 ? (
+            <p className="text-slate-400">Nothing loaded</p>
+          ) : (
+            s.onLorry.slice(0, 2).map((l) => (
+              <p key={l.productId} className="flex justify-between gap-2 text-slate-700">
+                <span className="truncate">{productName(productById.get(l.productId))}</span>
+                <span className="shrink-0 font-medium tabular-nums">{cases(l.bottles, productById.get(l.productId))}</span>
+              </p>
+            ))
+          )}
+        </div>
       </div>
     </div>
   );
@@ -411,6 +425,152 @@ function Empty({ text }: { text: string }) {
 }
 
 
+/** One way the sales were paid, with its share of the total. */
+function PaidTile({ icon, label, value, total, style }: { icon: React.ReactNode; label: string; value: number; total: number; style: string }) {
+  return (
+    <div className="flex items-center gap-3 rounded-xl border border-slate-200 p-4">
+      <span className={cn("flex h-9 w-9 shrink-0 items-center justify-center rounded-lg", style)}>{icon}</span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-xs text-slate-500">{label}</p>
+        <p className="truncate text-lg font-bold tabular-nums text-slate-900">{formatCurrency(value)}</p>
+      </div>
+      {total > 0 && <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-500">{Math.round((value / total) * 100)}%</span>}
+    </div>
+  );
+}
+
+interface MoneyRow {
+  key: string;
+  label: string;
+  sub?: string;
+  amount: number;
+  badge?: string;
+}
+
+function MoneyList({ title, rows, total, empty }: { title: string; rows: MoneyRow[]; total: number; empty: string }) {
+  return (
+    <div className="overflow-hidden rounded-xl border border-slate-200">
+      <div className="flex items-center justify-between gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2.5 text-sm font-semibold text-slate-900">
+        <span>{title}{rows.length > 0 && <span className="ml-1.5 text-xs font-medium text-slate-500">{rows.length}</span>}</span>
+        <span className="tabular-nums">{formatCurrency(total)}</span>
+      </div>
+      {rows.length === 0 ? (
+        <p className="px-4 py-4 text-xs text-slate-500">{empty}</p>
+      ) : (
+        <div className="table-scroll max-h-64 divide-y divide-slate-100 overflow-y-auto" tabIndex={0} role="region" aria-label={title}>
+          {rows.map((r) => (
+            <div key={r.key} className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <div className="min-w-0">
+                <p className="break-words text-sm text-slate-900">{r.label}</p>
+                {r.sub && <p className="break-words text-xs text-slate-500">{r.sub}</p>}
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {r.badge && <StatusBadge status={r.badge} />}
+                <span className="text-sm font-semibold tabular-nums text-slate-900">{formatCurrency(r.amount)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Everything behind the totals for the chosen period: who owes, cheques, old dues, expenses, cash check. */
+function MoneyDetails({ trips, state }: { trips: RouteTrip[]; state: ErpState }) {
+  if (trips.length === 0) return <Empty text="No days in the selected period." />;
+  const customerName = new Map(state.customers.map((c) => [c.id, c.name]));
+  const tripById = new Map(trips.map((t) => [t.id, t]));
+  const orderById = new Map(state.orders.map((o) => [o.id, o]));
+  const add = (rows: { amount: number }[]) => rows.reduce((a, r) => a + r.amount, 0);
+
+  const credit: MoneyRow[] = trips.flatMap((t) => {
+    const bills = t.orderIds.map((id) => orderById.get(id)).filter((o) => o?.paymentType === "Credit");
+    // Without access to orders, the saved day sheet still lists the outlets.
+    if (!bills.length)
+      return (t.daySheet?.outletSales ?? [])
+        .filter((l) => l.method === "Credit")
+        .map((l, i) => ({ key: `${t.id}-${i}`, label: l.customerName, sub: `${formatDate(t.tripDate)} · ${l.invoiceNumber}`, amount: l.amount }));
+    return bills.map((o) => ({
+      key: o!.id,
+      label: customerName.get(o!.customerId) ?? "Outlet",
+      sub: `${formatDate(t.tripDate)} · ${o!.orderNumber}${(o!.notes ?? "").startsWith("Exchange price difference") ? " · price difference" : ""}`,
+      amount: o!.totalAmount,
+    }));
+  });
+
+  const cheques: MoneyRow[] = (state.cheques ?? [])
+    .filter((c) => c.tripId && tripById.has(c.tripId))
+    .map((c) => {
+      const fromSale = tripById.get(c.tripId!)?.daySheet?.outletSales.some((l) => l.method === "Cheque" && l.chequeNumber === c.chequeNumber);
+      return {
+        key: c.id,
+        label: customerName.get(c.customerId) ?? "Outlet",
+        sub: `${fromSale ? "Sale" : "Old due"} · No. ${c.chequeNumber} · ${c.bankName} · dated ${formatDate(c.chequeDate)}`,
+        amount: c.amount,
+        badge: c.status,
+      };
+    });
+
+  const collections: MoneyRow[] = trips.flatMap((t) =>
+    (t.daySheet?.collections ?? []).map((c, i) => ({
+      key: `${t.id}-${i}`,
+      label: c.customerName,
+      sub: `${formatDate(t.tripDate)} · ${c.method}${c.chequeNumber ? ` ${c.chequeNumber}` : ""}`,
+      amount: c.amount,
+    }))
+  );
+
+  const byType = new Map<string, number>();
+  for (const t of trips)
+    for (const [type, amount] of Object.entries(t.summary.expenseBreakdown ?? {})) byType.set(type, (byType.get(type) ?? 0) + amount);
+  const expenses: MoneyRow[] = [...byType.entries()].sort((a, b) => b[1] - a[1]).map(([type, amount]) => ({ key: type, label: type, amount }));
+
+  const sum = (f: (t: RouteTrip) => number) => trips.reduce((a, t) => a + f(t), 0);
+  const discounts = sum((t) => t.daySheet?.discountTotal ?? 0);
+  const returns = sum((t) => t.summary.returns);
+
+  // Cash is only counted at End Day, so open days are left out of the check.
+  const ended = trips.filter((t) => t.status === "Settled");
+  const handedIn = ended.reduce((a, t) => a + t.cashHandedIn, 0);
+  const difference = ended.reduce((a, t) => a + t.cashVariance, 0);
+  const matched = Math.abs(difference) < 0.01;
+
+  return (
+    <div className="space-y-4">
+      <div className="rounded-xl border border-slate-200 p-4">
+        <h3 className="text-sm font-semibold text-slate-900">Cash check at End Day</h3>
+        {ended.length === 0 ? (
+          <p className="mt-1 text-xs text-slate-500">Shown after End Day, when the cash is counted.</p>
+        ) : (
+          <>
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <Metric label="Should be handed in" value={formatCurrency(handedIn - difference)} />
+              <Metric label="Handed in" value={formatCurrency(handedIn)} />
+              <Metric
+                label={matched ? "Difference" : difference < 0 ? "Short" : "Over"}
+                value={matched ? "None" : formatCurrency(Math.abs(difference))}
+                tone={matched ? "good" : difference < 0 ? "bad" : undefined}
+              />
+            </div>
+            <p className="mt-3 text-xs text-slate-500">Includes old dues collected in cash, after cash expenses and refunds.</p>
+          </>
+        )}
+      </div>
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <MoneyList title="Credit given" rows={credit} total={add(credit)} empty="No credit given." />
+        <MoneyList title="Cheques received" rows={cheques} total={add(cheques)} empty="No cheques received." />
+        <MoneyList title="Old dues collected" rows={collections} total={add(collections)} empty="No old dues collected." />
+        <MoneyList title="Expenses" rows={expenses} total={add(expenses)} empty="No expenses." />
+      </div>
+      <div className="grid grid-cols-2 gap-3 rounded-xl border border-slate-200 p-4">
+        <Metric label="Discounts given" value={formatCurrency(discounts)} />
+        <Metric label="Returns" value={formatCurrency(returns)} />
+      </div>
+    </div>
+  );
+}
+
 function Analytics(props: {
   stats: RouteStats;
   state: ErpState;
@@ -422,11 +582,12 @@ function Analytics(props: {
 }) {
   const { stats: s, state, tab, setTab, canWrite } = props;
   const productById = new Map(state.products.map((p) => [p.id, p]));
-  const casesOnLorry = s.onLorry.reduce((a, l) => a + l.bottles / Math.max(1, productById.get(l.productId)?.bottlesPerCase ?? 1), 0);
+  const loaded = splitCases(s.onLorry.map((l) => ({ bottles: l.bottles, bottlesPerCase: productById.get(l.productId)?.bottlesPerCase })));
 
-  const tabs: [Tab, string, number][] = [
+  const tabs: [Tab, string, number | null][] = [
+    ["money", "Money details", null],
     ["lorry", "On the lorry", s.onLorry.length],
-    ["trips", "Trips", s.trips.length],
+    ["trips", "Days", s.trips.length],
   ];
   const chip = (active: boolean) => cn("shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-semibold", active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200");
 
@@ -457,24 +618,37 @@ function Analytics(props: {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Kpi label="Total sales" value={formatCurrency(s.sales)} sub={`${s.trips.length} trip(s)`} />
-          <Kpi label="Cash / credit" value={formatCurrency(s.cashSales)} sub={`${formatCurrency(s.creditSales)} on credit`} />
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+          <Kpi label="Total sales" value={formatCurrency(s.sales)} sub={`${s.trips.length} ${s.trips.length === 1 ? "day" : "days"} on the road`} />
           <Kpi label="Expenses" value={formatCurrency(s.expenses)} sub="fuel & other" />
           <Kpi label="Net profit" value={formatCurrency(s.profit)} sub="trips in period" tone={s.profit < 0 ? "bad" : "good"} />
+        </div>
+
+        <div className="space-y-2">
+          <h3 className="text-sm font-semibold text-slate-900">How the sales were paid</h3>
+          <div className={cn("grid grid-cols-1 gap-3 sm:grid-cols-3", s.otherSales > 0 && "sm:grid-cols-2 lg:grid-cols-4")}>
+            <PaidTile icon={<Banknote className="h-4 w-4" />} label="Cash" value={s.cashSales} total={s.sales} style="bg-emerald-50 text-emerald-700" />
+            <PaidTile icon={<UserRound className="h-4 w-4" />} label="Credit (to collect later)" value={s.creditSales} total={s.sales} style="bg-amber-50 text-amber-700" />
+            <PaidTile icon={<Landmark className="h-4 w-4" />} label="Cheque" value={s.chequeSales} total={s.sales} style="bg-blue-50 text-blue-700" />
+            {s.otherSales > 0 && (
+              <PaidTile icon={<CreditCard className="h-4 w-4" />} label="Bank transfer / card" value={s.otherSales} total={s.sales} style="bg-slate-100 text-slate-600" />
+            )}
+          </div>
         </div>
 
         <div className="-mx-1 flex gap-1.5 overflow-x-auto px-1">
           {tabs.map(([k, label, n]) => (
             <button key={k} type="button" onClick={() => setTab(k)} className={chip(tab === k)}>
-              {label} <span className="opacity-70">{n}</span>
+              {label}{n !== null && <span className="ml-1 opacity-70">{n}</span>}
             </button>
           ))}
         </div>
 
+        {tab === "money" && <MoneyDetails trips={s.trips} state={state} />}
+
         {tab === "lorry" && (
           <div className="space-y-2">
-            <p className="text-sm font-semibold text-slate-900">Loaded on the lorry{casesOnLorry > 0 ? ` · ${casesOnLorry.toFixed(1)} cs` : ""}</p>
+            <p className="text-sm font-semibold text-slate-900">Loaded on the lorry{s.onLorry.length > 0 ? ` · ${splitLabel(loaded)}` : ""}</p>
             {s.onLorry.length === 0 ? (
               <Empty text="Nothing on the lorry. Load it from Van Stock." />
             ) : (
@@ -483,7 +657,7 @@ function Analytics(props: {
                 <tbody>
                   {s.onLorry.map((l) => (
                     <tr key={l.productId}>
-                      <td className="font-medium text-slate-900">{productById.get(l.productId)?.name ?? "Product"}</td>
+                      <td className="font-medium text-slate-900">{productName(productById.get(l.productId))}</td>
                       <td className="text-right tabular-nums">{cases(l.bottles, productById.get(l.productId))}</td>
                     </tr>
                   ))}
@@ -495,10 +669,10 @@ function Analytics(props: {
 
         {tab === "trips" && (
           s.trips.length === 0 ? (
-            <Empty text="No trips in the selected period." />
+            <Empty text="No days in the selected period." />
           ) : (
             <TableShell>
-              <thead><tr><Th>Trip</Th><Th hide>Status</Th><Th right>Sales</Th><Th right hide>Expenses</Th><Th right>Profit</Th></tr></thead>
+              <thead><tr><Th>Day</Th><Th hide>Status</Th><Th right>Sales</Th><Th right hide>Cash</Th><Th right hide>Credit</Th><Th right hide>Cheque</Th><Th right hide>Expenses</Th><Th right>Profit</Th></tr></thead>
               <tbody>
                 {s.trips.map((t) => (
                   <tr key={t.id}>
@@ -508,6 +682,9 @@ function Analytics(props: {
                     </td>
                     <td className="hidden text-xs text-slate-600 md:table-cell">{t.status}</td>
                     <td className="text-right tabular-nums">{formatCurrency(t.summary.sales)}</td>
+                    <td className="hidden text-right tabular-nums md:table-cell">{formatCurrency(t.summary.cashSales)}</td>
+                    <td className="hidden text-right tabular-nums md:table-cell">{formatCurrency(t.summary.creditSales)}</td>
+                    <td className="hidden text-right tabular-nums md:table-cell">{formatCurrency(t.summary.chequeSales)}</td>
                     <td className="hidden text-right tabular-nums md:table-cell">{formatCurrency(t.summary.expenses)}</td>
                     <td className={cn("text-right font-semibold tabular-nums", t.summary.netProfit < 0 ? "text-rose-600" : "text-emerald-700")}>{formatCurrency(t.summary.netProfit)}</td>
                   </tr>

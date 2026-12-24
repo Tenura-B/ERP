@@ -25,9 +25,10 @@ import { CollectOrderPaymentModal } from "@/components/payments/collect-order-pa
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/form-controls";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { isLorryLoad, lorryKind, orderStatusLabel } from "@/lib/order-status";
+import { LORRY_KIND_LABEL, lorryKind, orderCustomerLabel, orderStatusLabel } from "@/lib/order-status";
 import { getPackagingBottlesPerUnit } from "@/lib/inventory-helpers";
 import { formatCurrency, formatDate } from "@/lib/utils";
+import { productName } from "@/features/route-trips/trip-modals";
 
 interface OrderDetailDrawerProps {
   order: SalesOrder | null;
@@ -53,7 +54,7 @@ export function OrderDetailDrawer({
     <Modal
       open={Boolean(liveOrder)}
       onClose={onClose}
-      title={`${liveOrder?.orderNumber ?? ""} · Order Details`}
+      title={`${liveOrder?.orderNumber ?? ""} · ${liveOrder && lorryKind(liveOrder) ? LORRY_KIND_LABEL[lorryKind(liveOrder)!] : "Order Details"}`}
       description={
         liveOrder
           ? `${liveOrder.orderType} · Channel: ${liveOrder.channel ?? "ERP"} · Payment: ${liveOrder.paymentType}`
@@ -220,10 +221,25 @@ function OrderDetailContent({
   const ask = (label: string, next: SalesOrderStatus) => () =>
     setConfirmAction({ label, next });
 
-  // Lorry load requests are handled on Van Stock (Edit list / Load onto lorry), not here.
-  const lorryLoad = isLorryLoad(liveOrder);
-  // Any lorry document (load request, day sale, route credit) skips the customer-order steps.
+  // A lorry day sale skips the customer-order steps.
   const lorryDoc = lorryKind(liveOrder) !== null;
+  const routeSale = lorryKind(liveOrder) === "sale" && customer?.code === "CUS-WALKIN";
+
+  const lorryTrip = (state.routeTrips ?? []).find((t) => t.id === liveOrder.tripId);
+  const tripCount = lorryTrip?.loads?.length ?? 0;
+  const lorryFacts: [string, string][] = !lorryDoc
+    ? []
+    : [
+        ["Lorry", lorryTrip?.vehicleRegistration ?? "—"],
+        ["Route", lorryTrip?.routeName || "—"],
+        ["Driver / Rep", lorryTrip ? [lorryTrip.driverName, ...lorryTrip.reps.map((r) => r.userName)].join(" · ") : "—"],
+        [
+          "Day",
+          lorryTrip
+            ? `${formatDate(lorryTrip.tripDate)} · ${lorryTrip.tripNumber}${tripCount ? ` · ${tripCount} ${tripCount === 1 ? "trip" : "trips"}` : ""}`
+            : "—",
+        ],
+      ];
 
   /** Exactly one obvious next step for the order. */
   let primary: DrawerAction | null = null;
@@ -324,7 +340,7 @@ function OrderDetailContent({
   }
   if (canCancel) {
     moreActions.push({
-      label: lorryLoad ? "Cancel load request" : isQuotation ? "Cancel quotation" : "Cancel order",
+      label: isQuotation ? "Cancel quotation" : "Cancel order",
       danger: true,
       onClick: ask("Cancel order", "Cancelled"),
     });
@@ -371,12 +387,14 @@ function OrderDetailContent({
           <div className="grid grid-cols-2 gap-2 pt-1 text-[11px] text-slate-600 sm:grid-cols-4">
             <div className="flex items-center gap-1.5">
               <Clock className="h-3.5 w-3.5 text-slate-400" />
-              <span>Order: {formatDate(liveOrder.orderDate)}</span>
+              <span>{lorryDoc ? "Date" : "Order"}: {formatDate(liveOrder.orderDate)}</span>
             </div>
-            <div className="flex items-center gap-1.5">
-              <Truck className="h-3.5 w-3.5 text-slate-400" />
-              <span>Due: {formatDate(liveOrder.deliveryDate)}</span>
-            </div>
+            {!lorryDoc && (
+              <div className="flex items-center gap-1.5">
+                <Truck className="h-3.5 w-3.5 text-slate-400" />
+                <span>Due: {formatDate(liveOrder.deliveryDate)}</span>
+              </div>
+            )}
             <div className="flex items-center gap-1.5">
               <Warehouse className="h-3.5 w-3.5 text-slate-400" />
               <span className="truncate">
@@ -387,17 +405,30 @@ function OrderDetailContent({
             <div className="flex items-center gap-1.5">
               <User className="h-3.5 w-3.5 text-slate-400" />
               <span className="truncate">
-                Rep: {liveOrder.salesRepName || "System"}
+                {lorryDoc ? "By" : "Rep"}: {liveOrder.salesRepName || "System"}
               </span>
             </div>
           </div>
         </div>
 
-        {/* Customer & Addresses */}
+        {/* Lorry */}
+        {lorryDoc && (
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-200 p-3.5 sm:grid-cols-2">
+            {lorryFacts.map(([label, value]) => (
+              <div key={label} className="min-w-0">
+                <p className="text-[11px] text-slate-500">{label}</p>
+                <p className="break-words text-sm font-semibold text-slate-900">{value}</p>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Customer & Addresses (a whole-day route sale has no customer) */}
+        {!routeSale && (
         <div className="rounded-xl border border-slate-200 p-3.5 space-y-2">
           <div className="flex items-center justify-between">
             <p className="font-semibold text-slate-900 text-sm">
-              {customer?.name ?? liveOrder.customerId}
+              {orderCustomerLabel(liveOrder, customer)}
             </p>
             <span className="font-mono text-[11px] text-slate-500">
               {customer?.code} · {customer?.paymentTerms}
@@ -424,6 +455,7 @@ function OrderDetailContent({
             </div>
           </div>
         </div>
+        )}
 
         {/* Product Line Items */}
         <div className="rounded-xl border border-slate-200 overflow-hidden">
@@ -447,7 +479,7 @@ function OrderDetailContent({
                 >
                   <div>
                     <p className="font-semibold text-slate-900">
-                      {prod?.name ?? item.productId}
+                      {prod ? productName(prod) : item.productId}
                     </p>
                     <p className="text-[11px] text-slate-500 tabular-nums">
                       {item.quantity} {item.unit}(s) ({item.quantity * factor}{" "}
@@ -521,7 +553,7 @@ function OrderDetailContent({
             {liveOrder.notes && (
               <div className="rounded-lg border border-slate-200 p-3">
                 <p className="font-semibold text-slate-700 mb-1">
-                  Customer Notes
+                  {lorryDoc ? "Notes" : "Customer Notes"}
                 </p>
                 <p className="text-slate-600">{liveOrder.notes}</p>
               </div>

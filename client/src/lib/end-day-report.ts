@@ -1,3 +1,4 @@
+import { givenInExchange, returnType, splitCases, splitLabel } from "@/lib/van-sales-helpers";
 import type { ErpState, Product, RouteTrip } from "@/types/erp";
 import { formatCurrency, formatNumber } from "@/lib/utils";
 
@@ -21,17 +22,16 @@ function name(p?: Product) {
   return p.variant ? `${p.name} ${p.variant}` : p.name;
 }
 
-/** "3 cs + 4 btl" */
+/** "3 cs + 4 ea" */
 function qty(bottles: number, p?: Product) {
   const bpc = Math.max(1, p?.bottlesPerCase ?? 1);
   if (!bottles) return "—";
   const cs = Math.floor(bottles / bpc);
   const ea = bottles % bpc;
-  if (bpc === 1) return `${formatNumber(bottles)} btl`;
-  return ea ? `${cs} cs + ${ea} btl` : `${cs} cs`;
+  if (bpc === 1) return `${formatNumber(bottles)} ea`;
+  return ea ? (cs ? `${cs} cs + ${ea} ea` : `${ea} ea`) : `${cs} cs`;
 }
 
-const cases = (bottles: number, p?: Product) => bottles / Math.max(1, p?.bottlesPerCase ?? 1);
 
 function dateTime(iso: string | null | undefined) {
   if (!iso) return "—";
@@ -91,19 +91,28 @@ export function buildEndDayReportHtml(trip: RouteTrip, state: ErpState, printedB
     })
     .sort((a, b) => name(a.p).localeCompare(name(b.p)));
 
-  const tot = rows.reduce(
-    (s, r) => ({
-      opening: s.opening + cases(r.opening, r.p),
-      loaded: s.loaded + cases(r.loaded, r.p),
-      sold: s.sold + cases(r.sold, r.p),
-      left: s.left + cases(r.left, r.p),
-      damaged: s.damaged + cases(r.damaged, r.p),
-      returnsIn: s.returnsIn + cases(r.returnsIn, r.p),
-      value: s.value + r.value,
-    }),
-    { opening: 0, loaded: 0, sold: 0, left: 0, damaged: 0, returnsIn: 0, value: 0 }
-  );
-  const cs1 = (n: number) => esc(n.toFixed(1));
+  const totalOf = (f: (r: (typeof rows)[number]) => number) => splitCases(rows.map((r) => ({ bottles: f(r), bottlesPerCase: r.p?.bottlesPerCase })));
+  const totalText = (f: (r: (typeof rows)[number]) => number) => esc(splitLabel(totalOf(f)));
+  const soldTotal = totalOf((r) => r.sold);
+  const salesTotal = rows.reduce((s, r) => s + r.value, 0);
+
+  const tripsTable = (trip.loads ?? []).length
+    ? `<h2>Trips</h2>
+    <table class="t">
+      <thead><tr><th>Trip</th><th>Loaded at</th><th>Stock loaded</th><th class="r">Total</th></tr></thead>
+      <tbody>${(trip.loads ?? [])
+        .map((l) => {
+          const byProduct = new Map<string, number>();
+          for (const it of l.items) byProduct.set(it.productId, (byProduct.get(it.productId) ?? 0) + it.bottles);
+          const lines = Array.from(byProduct.entries());
+          const total = splitLabel(splitCases(lines.map(([pid, bottles]) => ({ bottles, bottlesPerCase: productById.get(pid)?.bottlesPerCase }))));
+          return `<tr><td>Trip ${l.loadNumber}</td><td>${dateTime(l.loadedAt)}</td><td>${lines
+            .map(([pid, b]) => `${esc(name(productById.get(pid)))} ${qty(b, productById.get(pid))}`)
+            .join(", ")}</td><td class="r">${esc(total)}</td></tr>`;
+        })
+        .join("")}</tbody>
+    </table>`
+    : "";
 
   const productTable = `
     <table class="t grid">
@@ -112,7 +121,7 @@ export function buildEndDayReportHtml(trip: RouteTrip, state: ErpState, printedB
           <th>#</th><th>Product / Variant</th><th>SKU</th>
           <th class="r">Opening</th><th class="r">Loaded</th><th class="r">Returns in</th>
           <th class="r">Left on lorry</th><th class="r">Damaged</th>
-          <th class="r">Sold</th><th class="r">Sold (cs)</th><th class="r">Sales value</th>
+          <th class="r">Sold (cs)</th><th class="r">Sold (ea)</th><th class="r">Sales value</th>
         </tr>
       </thead>
       <tbody>
@@ -120,15 +129,15 @@ export function buildEndDayReportHtml(trip: RouteTrip, state: ErpState, printedB
           .map(
             (r, i) => `<tr>
               <td>${i + 1}</td>
-              <td><b>${esc(name(r.p))}</b><div class="muted small">${esc(r.p?.bottlesPerCase ?? 1)} btl / case</div></td>
+              <td><b>${esc(name(r.p))}</b><div class="muted small">${esc(r.p?.bottlesPerCase ?? 1)} ea / case</div></td>
               <td class="muted">${esc(r.p?.sku ?? "")}</td>
               <td class="r">${esc(qty(r.opening, r.p))}</td>
               <td class="r">${esc(qty(r.loaded, r.p))}</td>
               <td class="r">${esc(qty(r.returnsIn, r.p))}</td>
               <td class="r">${esc(qty(r.left, r.p))}</td>
               <td class="r">${esc(qty(r.damaged, r.p))}</td>
-              <td class="r"><b>${esc(qty(r.sold, r.p))}</b></td>
-              <td class="r"><b>${cs1(cases(r.sold, r.p))}</b></td>
+              <td class="r"><b>${formatNumber(splitCases([{ bottles: r.sold, bottlesPerCase: r.p?.bottlesPerCase }]).cs)}</b></td>
+              <td class="r"><b>${formatNumber(splitCases([{ bottles: r.sold, bottlesPerCase: r.p?.bottlesPerCase }]).ea)}</b></td>
               <td class="r">${money(r.value)}</td>
             </tr>`
           )
@@ -136,10 +145,10 @@ export function buildEndDayReportHtml(trip: RouteTrip, state: ErpState, printedB
       </tbody>
       <tfoot>
         <tr>
-          <td colspan="3">TOTAL (cases)</td>
-          <td class="r">${cs1(tot.opening)}</td><td class="r">${cs1(tot.loaded)}</td><td class="r">${cs1(tot.returnsIn)}</td>
-          <td class="r">${cs1(tot.left)}</td><td class="r">${cs1(tot.damaged)}</td>
-          <td class="r" colspan="2">${cs1(tot.sold)} cs</td><td class="r">${money(tot.value)}</td>
+          <td colspan="3">TOTAL</td>
+          <td class="r">${totalText((r) => r.opening)}</td><td class="r">${totalText((r) => r.loaded)}</td><td class="r">${totalText((r) => r.returnsIn)}</td>
+          <td class="r">${totalText((r) => r.left)}</td><td class="r">${totalText((r) => r.damaged)}</td>
+          <td class="r">${formatNumber(soldTotal.cs)}</td><td class="r">${formatNumber(soldTotal.ea)}</td><td class="r">${money(salesTotal)}</td>
         </tr>
       </tfoot>
     </table>`;
@@ -153,16 +162,17 @@ export function buildEndDayReportHtml(trip: RouteTrip, state: ErpState, printedB
       <tbody>
         ${returns.length === 0 ? `<tr><td colspan="7" class="muted">No returns.</td></tr>` : returns
           .map((r) => {
-            const p = productById.get(r.productId);
+            const p = r.productId ? productById.get(r.productId) : undefined;
             const b = r.unit === "Case" ? r.quantity * Math.max(1, p?.bottlesPerCase ?? 1) : r.quantity;
             const outlet = state.customers.find((c) => c.id === r.partyId);
-            const how = (r.refundAmount ?? 0) > 0 ? "Cash refund" : r.creditAmount > 0 ? "Credit" : (r.priceDifference ?? 0) > 0 ? "Exchange + price increase" : "Exchange";
+            const gave = givenInExchange(r).map((x) => `${qty(x.bottles, productById.get(x.productId))} ${name(productById.get(x.productId))}`).join(", ");
+            const how = gave ? `Exchanged for ${gave}${(r.refundAmount ?? 0) > 0 ? " + cash back" : (r.priceDifference ?? 0) > 0 ? " + shop paid extra" : ""}` : (r.refundAmount ?? 0) > 0 ? (r.productId ? "Cash refund" : "Off the cash") : r.creditAmount > 0 ? "Credit" : (r.priceDifference ?? 0) > 0 ? "Exchange + price increase" : "Exchange";
             const amt = (r.refundAmount ?? 0) || r.creditAmount || r.priceDifference || 0;
-            return `<tr><td>${esc(r.returnNumber)}</td><td>${esc(outlet && outlet.code !== "CUS-WALKIN" ? outlet.name : "Route")}</td><td>${esc(name(p))}</td><td class="r">${esc(qty(b, p))}</td><td>${esc(r.condition)}</td><td>${esc(how)}</td><td class="r">${amt ? money(amt) : "—"}</td></tr>`;
+            return `<tr><td>${esc(r.returnNumber)}</td><td>${esc(outlet && outlet.code !== "CUS-WALKIN" ? outlet.name : r.productId ? "Route" : "—")}</td><td>${r.productId ? `${esc(name(p))}</td><td class="r">${esc(qty(b, p))}</td><td>${esc(r.condition)}` : `${esc(r.reason || "Return")}</td><td class="r">—</td><td>${esc(returnType(r))}`}</td><td>${esc(how)}</td><td class="r">${amt ? money(amt) : "—"}</td></tr>`;
           })
           .join("")}
       </tbody>
-      ${returns.length ? `<tfoot><tr><td colspan="6">Price increase collected in cash</td><td class="r">${money(priceCash)}</td></tr></tfoot>` : ""}
+      ${priceCash > 0 ? `<tfoot><tr><td colspan="6">Price increase collected in cash</td><td class="r">${money(priceCash)}</td></tr></tfoot>` : ""}
     </table>`;
 
   const kv = (label: string, value: string, strong = false) =>
@@ -288,15 +298,17 @@ export function buildEndDayReportHtml(trip: RouteTrip, state: ErpState, printedB
   </div>
 
   <div class="stats">
-    <div><span>Loaded</span><b>${cs1(tot.opening + tot.loaded)} cs</b></div>
-    <div><span>Sold</span><b>${cs1(tot.sold)} cs</b></div>
-    <div><span>Left on lorry</span><b>${cs1(tot.left)} cs</b></div>
+    <div><span>Loaded</span><b>${totalText((r) => r.opening + r.loaded)}</b></div>
+    <div><span>Sold</span><b>${totalText((r) => r.sold)}</b></div>
+    <div><span>Left on lorry</span><b>${totalText((r) => r.left)}</b></div>
     <div><span>Net sales</span><b>${money(sm.netSales)}</b></div>
     <div><span>Net profit</span><b>${money(sm.netProfit)}</b></div>
   </div>
 
   <h2>Product-wise stock &amp; sales</h2>
   ${productTable}
+
+  ${tripsTable}
 
   <h2>Market returns</h2>
   ${returnsTable}

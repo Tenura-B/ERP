@@ -1,6 +1,11 @@
-import type { ErpState, RouteTrip, VanStockItem } from "@/types/erp";
+import type { ErpState, ReturnRecord, RouteTrip, VanStockItem } from "@/types/erp";
 
 export const OPEN_TRIP_STATUSES = ["Planned", "Loaded", "On Route", "Returned"];
+
+/** Number of the lorry's next trip that day (1 when nothing is loaded yet). */
+export function nextLoadNumber(trip: RouteTrip | null | undefined): number {
+  return (trip?.loads?.length ?? 0) + 1;
+}
 
 /** Good bottles that should still be on the lorry. */
 export function vanAvailableBottles(row: VanStockItem): number {
@@ -10,6 +15,39 @@ export function vanAvailableBottles(row: VanStockItem): number {
 /** Bottles put on the lorry (loads + good returns), whether or not already sold. */
 export function vanLoadedBottles(row: VanStockItem): number {
   return row.loadedBottles + row.returnGoodBottles;
+}
+
+/** Whole cases and loose bottles (ea) over several products, never a decimal such as "3.2 cs". */
+export function splitCases(lines: { bottles: number; bottlesPerCase?: number | null }[]): { cs: number; ea: number } {
+  let cs = 0;
+  let ea = 0;
+  for (const l of lines) {
+    const bpc = Math.max(1, l.bottlesPerCase ?? 1);
+    if (bpc === 1) {
+      ea += l.bottles;
+      continue;
+    }
+    cs += Math.floor(l.bottles / bpc);
+    ea += l.bottles % bpc;
+  }
+  return { cs, ea };
+}
+
+/** "3 cs + 4 ea" */
+export function splitLabel({ cs, ea }: { cs: number; ea: number }): string {
+  if (!ea) return `${cs.toLocaleString("en-US")} cs`;
+  return cs ? `${cs.toLocaleString("en-US")} cs + ${ea.toLocaleString("en-US")} ea` : `${ea.toLocaleString("en-US")} ea`;
+}
+
+/** Kind of a value-only return: "Expired", "Damaged" or "Other". */
+export function returnType(r: ReturnRecord): string {
+  return r.condition === "Not Recorded" ? "Other" : r.condition;
+}
+
+/** What the shop was given for a return. Older records only swapped the same product. */
+export function givenInExchange(r: ReturnRecord): { productId: string; bottles: number }[] {
+  if (r.replacementItems?.length) return r.replacementItems;
+  return r.productId && (r.replacementBottles ?? 0) > 0 ? [{ productId: r.productId, bottles: r.replacementBottles ?? 0 }] : [];
 }
 
 export interface VehiclePerformance {

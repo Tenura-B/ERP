@@ -188,6 +188,28 @@ export async function recordActivity(
   });
 }
 
+/**
+ * A lorry can go out several times in one day (Trip 1, Trip 2, ...); all of them are
+ * settled together at End Day. Returns the next trip number, refusing to add
+ * today's load to an earlier day that was never ended.
+ */
+export async function nextTripLoadNumber(
+  tx: PrismaTx,
+  trip: { id: string; tripDate: string; tripNumber: string },
+  vehicleLabel: string,
+): Promise<number> {
+  // Locking read, so two simultaneous loads cannot take the same number.
+  const active = await tx.$queryRaw<{ id: string }[]>`
+    SELECT id FROM \`RouteTripLoad\` WHERE tripId = ${trip.id} AND cancelledAt IS NULL FOR UPDATE
+  `;
+  if (active.length > 0 && trip.tripDate !== todayIso()) {
+    throw new BadRequestException(
+      `${vehicleLabel} still has ${trip.tripDate} open (${trip.tripNumber}). End that day before loading it again.`,
+    );
+  }
+  return active.length + 1;
+}
+
 export interface BatchAllocation {
   batchId: string;
   bottles: number;

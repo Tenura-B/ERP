@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 import { Input, Select } from "@/components/ui/form-controls";
 import { DataTable, type ColumnDef } from "@/components/ui/data-table";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { isLorryLoad, lorryKind, orderStatusLabel } from "@/lib/order-status";
+import { isListedOrder, LORRY_KIND_LABEL, lorryKind, orderCustomerLabel, orderStatusLabel } from "@/lib/order-status";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { Modal } from "@/components/ui/modal";
 import { SamsonsInvoiceDocument } from "@/components/invoices/samsons-invoice-document";
@@ -123,6 +123,7 @@ export function OrdersView() {
     () => new Map(state.invoices.map((i) => [i.id, i])),
     [state.invoices]
   );
+  const orders = React.useMemo(() => state.orders.filter(isListedOrder), [state.orders]);
   const customerById = React.useMemo(
     () => new Map(state.customers.map((c) => [c.id, c])),
     [state.customers]
@@ -170,7 +171,7 @@ export function OrdersView() {
     (o: SalesOrder, v: ViewId) => {
       switch (v) {
         case "confirm":
-          return o.orderType !== "Quotation" && !isLorryLoad(o) && TO_CONFIRM.includes(o.status);
+          return o.orderType !== "Quotation" && TO_CONFIRM.includes(o.status);
         case "complete":
           return !lorryKind(o) && TO_COMPLETE.includes(o.status);
         case "lorry":
@@ -182,7 +183,7 @@ export function OrdersView() {
         case "quotations":
           return o.orderType === "Quotation" && !CLOSED_NEGATIVE.includes(o.status);
         case "cancelled":
-          return CLOSED_NEGATIVE.includes(o.status) && orderStatusLabel(o) !== "Loaded on Lorry";
+          return CLOSED_NEGATIVE.includes(o.status);
         default:
           return true;
       }
@@ -192,10 +193,10 @@ export function OrdersView() {
 
   const sortedOrders = React.useMemo(
     () =>
-      [...state.orders].sort((a, b) =>
+      [...orders].sort((a, b) =>
         (b.orderDate + b.orderNumber).localeCompare(a.orderDate + a.orderNumber)
       ),
-    [state.orders]
+    [orders]
   );
 
   const filtered = React.useMemo(() => {
@@ -221,8 +222,8 @@ export function OrdersView() {
     let overdue = 0;
     let overdueCount = 0;
     let toConfirm = 0;
-    for (const o of state.orders) {
-      if (o.orderType !== "Quotation" && !isLorryLoad(o) && TO_CONFIRM.includes(o.status)) toConfirm++;
+    for (const o of orders) {
+      if (o.orderType !== "Quotation" && TO_CONFIRM.includes(o.status)) toConfirm++;
       if (!isCommercial(o)) continue;
       if (o.orderDate === todayIso) {
         todaySales += o.totalAmount;
@@ -239,7 +240,7 @@ export function OrdersView() {
       }
     }
     return { todaySales, todayCount, unpaid, unpaidCount, overdue, overdueCount, toConfirm };
-  }, [state.orders, todayIso, isCommercial, getBalance, getPayment]);
+  }, [orders, todayIso, isCommercial, getBalance, getPayment]);
 
   const views: { id: ViewId; label: string }[] = [
     { id: "all", label: "All" },
@@ -255,10 +256,10 @@ export function OrdersView() {
   const viewCounts = React.useMemo(
     () =>
       Object.fromEntries(
-        views.map((v) => [v.id, state.orders.filter((o) => matchesView(o, v.id)).length])
+        views.map((v) => [v.id, orders.filter((o) => matchesView(o, v.id)).length])
       ) as Record<ViewId, number>,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.orders, matchesView]
+    [orders, matchesView]
   );
 
   const handleExportCsv = () => {
@@ -270,8 +271,8 @@ export function OrdersView() {
     const rows = filtered.map((o) =>
       [
         o.orderNumber,
-        o.orderType,
-        customerById.get(o.customerId)?.name ?? o.customerId,
+        lorryKind(o) ? LORRY_KIND_LABEL[lorryKind(o)!] : o.orderType,
+        orderCustomerLabel(o, customerById.get(o.customerId)),
         o.orderDate,
         o.totalAmount,
         getBalance(o),
@@ -305,7 +306,7 @@ export function OrdersView() {
               ? "Quotation"
               : o.channel === "POS"
                 ? "Counter sale"
-                : "Sales order"}
+                : LORRY_KIND_LABEL[lorryKind(o)!] ?? "Sales order"}
           </p>
         </div>
       ),
@@ -313,11 +314,11 @@ export function OrdersView() {
     {
       key: "customer",
       header: "Customer",
-      sortValue: (o) => customerById.get(o.customerId)?.name ?? "",
+      sortValue: (o) => orderCustomerLabel(o, customerById.get(o.customerId)),
       cell: (o) => (
         <div className="max-w-[220px]">
           <p className="truncate font-medium text-slate-900">
-            {customerById.get(o.customerId)?.name ?? o.customerId}
+            {orderCustomerLabel(o, customerById.get(o.customerId))}
           </p>
           <p className="truncate text-[11px] text-slate-500">{o.paymentType}</p>
         </div>
@@ -563,7 +564,7 @@ export function OrdersView() {
           <div className="flex items-center justify-between text-xs text-slate-500">
             <span className="tabular-nums">
               Showing <strong className="text-slate-700">{filtered.length}</strong> of{" "}
-              {state.orders.length} orders · click a row to open it
+              {orders.length} orders · click a row to open it
             </span>
             {filtersActive && (
               <button

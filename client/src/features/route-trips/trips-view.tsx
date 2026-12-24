@@ -4,7 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { PackageMinus, PackagePlus, Pencil, Truck, TrendingUp, Undo2 } from "lucide-react";
 import { useErp } from "@/store/erp-store";
-import type { RouteTrip, Vehicle } from "@/types/erp";
+import type { RouteTrip, RouteTripLoad, SalesOrder, Vehicle } from "@/types/erp";
 import { PageHeader } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -13,11 +13,12 @@ import { KpiCard } from "@/components/ui/kpi-card";
 import { useLocalTodayIso } from "@/lib/use-local-today";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/utils";
-import { OPEN_TRIP_STATUSES, vanAvailableBottles, vanLoadedBottles } from "@/lib/van-sales-helpers";
-import { caseLabel, EditLoadListModal, EndDayModal, LoadStockModal, TripSummaryModal } from "./trip-modals";
+import { nextLoadNumber, OPEN_TRIP_STATUSES, splitCases, splitLabel, vanAvailableBottles, vanLoadedBottles } from "@/lib/van-sales-helpers";
+import { CancelLoadModal, CancelRequestsModal, caseLabel, EditLoadListModal, EndDayModal, LoadStockModal, TripLoadsList, TripSummaryModal } from "./trip-modals";
 
 export function TripsView() {
-  const { state, hasPermission, loadLorryBills } = useErp();
+  const { state, currentUser, hasPermission, loadLorryBills } = useErp();
+  const isAdmin = currentUser?.role === "Admin";
   const canWrite = hasPermission("trips:write");
   const canSettle = hasPermission("trips:settle");
   const trips = state.routeTrips ?? [];
@@ -26,6 +27,8 @@ export function TripsView() {
   const [loadFor, setLoadFor] = React.useState<Vehicle | null>(null);
   const [summaryId, setSummaryId] = React.useState<string | null>(null);
   const [endTrip, setEndTrip] = React.useState<RouteTrip | null>(null);
+  const [cancelFor, setCancelFor] = React.useState<{ trip: RouteTrip; load: RouteTripLoad } | null>(null);
+  const [cancelRoute, setCancelRoute] = React.useState<string | null>(null);
   const [editLoad, setEditLoad] = React.useState<string | null>(null);
 
   const openTripByVehicle = new Map(
@@ -37,10 +40,13 @@ export function TripsView() {
   const waiting = (state.routePlans ?? [])
     .map((route) => {
       const need = new Map<string, number>();
+      const requests: SalesOrder[] = [];
       for (const o of state.orders)
-        if (o.routeId === route.id && o.channel === "Route" && !o.stockDeducted && o.status !== "Cancelled")
+        if (o.routeId === route.id && o.channel === "Route" && !o.stockDeducted && o.status !== "Cancelled") {
+          requests.push(o);
           for (const it of o.items) need.set(it.productId, (need.get(it.productId) ?? 0) + it.quantity * (it.bottlesPerUnit ?? 1));
-      return { route, vehicle: state.vehicles.find((v) => v.id === route.vehicleId), need: Array.from(need.entries()) };
+        }
+      return { route, requests, vehicle: state.vehicles.find((v) => v.id === route.vehicleId), need: Array.from(need.entries()) };
     })
     .filter((g) => g.need.length > 0);
   // Sales are only known once the lorry is back and End Day & Restock has been done.
@@ -63,6 +69,7 @@ export function TripsView() {
     { key: "date", header: "Date", sortValue: (t) => t.tripDate, cell: (t) => formatDate(t.tripDate) },
     { key: "lorry", header: "Lorry", sortValue: (t) => t.vehicleRegistration, cell: (t) => <span className="font-medium">{t.vehicleRegistration}</span> },
     { key: "driver", header: "Driver / Rep", cell: (t) => [t.driverName, ...t.reps.map((r) => r.userName)].join(" · ") },
+    { key: "trips", header: "Trips", align: "right", sortValue: (t) => t.loads?.length ?? 0, cell: (t) => <span className="tabular-nums">{t.loads?.length || "—"}</span> },
     { key: "sales", header: "Sales", align: "right", sortValue: (t) => t.summary.netSales, cell: (t) => <span className="tabular-nums font-semibold">{formatCurrency(t.summary.netSales)}</span> },
     { key: "cash", header: "Cash diff.", align: "right", sortValue: (t) => t.cashVariance, cell: (t) => (
       <span className={`tabular-nums ${t.cashVariance < 0 ? "text-rose-600" : ""}`}>{t.cashVariance ? formatCurrency(t.cashVariance) : "—"}</span>
@@ -77,7 +84,7 @@ export function TripsView() {
     <div className="space-y-6">
       <PageHeader
         title="Van Stock"
-        description="Load stock onto a lorry in the morning, restock what comes back in the evening."
+        description="Load a lorry for each trip it makes, then count stock and settle cash once at End Day."
         actions={
           <Link href="/vehicles">
             <Button variant="outline">Vehicles & Drivers</Button>
@@ -103,7 +110,7 @@ export function TripsView() {
         />
         <KpiCard
           title="Left On Lorry"
-          value={`${formatNumber(leftCases)} cs${leftLoose ? ` + ${formatNumber(leftLoose)} btl` : ""}`}
+          value={`${formatNumber(leftCases)} cs${leftLoose ? ` + ${formatNumber(leftLoose)} ea` : ""}`}
           sublabel={settledToday.length ? "Counted at End Day & Restock" : "Shown after End Day & Restock"}
           sublabelTone="neutral"
           icon={Undo2}
@@ -119,8 +126,9 @@ export function TripsView() {
               <p className="text-xs text-slate-500">Added at the POS counter. Nothing leaves the warehouse until you press Load.</p>
             </div>
             {waiting.map(({ route, vehicle, need }) => {
-              // A lorry that is already loaded (on the road) cannot be loaded again until End Day.
-              const onRoad = !!vehicle && openTripByVehicle.get(vehicle.id)?.status === "On Route";
+              const openDay = vehicle ? openTripByVehicle.get(vehicle.id) : undefined;
+              const tripNo = nextLoadNumber(openDay);
+              const blocked = mustEndFirst(openDay, todayStr);
               return (
               <div key={route.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
                 <div className="min-w-0 flex-1">
@@ -137,14 +145,19 @@ export function TripsView() {
                     ))}
                   </div>
                   {!vehicle && <p className="mt-1.5 text-xs font-medium text-rose-600">This route has no lorry. Edit the route in Route Plan and choose one.</p>}
-                  {onRoad && <p className="mt-1.5 text-xs font-medium text-amber-700">This lorry is already loaded. End the day before loading it again.</p>}
+                  {blocked && <p className="mt-1.5 text-xs font-medium text-amber-700">End this lorry&apos;s earlier day before loading it again.</p>}
                 </div>
-                <div className="flex w-full gap-2 sm:w-auto">
-                  <Button variant="outline" className="flex-1 whitespace-nowrap sm:flex-none" disabled={!vehicle || onRoad} onClick={() => setEditLoad(route.id)}>
+                <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+                  {hasPermission("orders:write") && (
+                    <Button variant="outline" className="flex-1 whitespace-nowrap text-rose-600 sm:flex-none" onClick={() => setCancelRoute(route.id)}>
+                      Cancel request
+                    </Button>
+                  )}
+                  <Button variant="outline" className="flex-1 whitespace-nowrap sm:flex-none" disabled={!vehicle || blocked} onClick={() => setEditLoad(route.id)}>
                     <Pencil className="mr-1.5 h-4 w-4" /> Edit list
                   </Button>
-                  <Button className="flex-1 whitespace-nowrap sm:flex-none" disabled={!vehicle || onRoad || vehicle.status === "In Maintenance"} onClick={async () => { const res = await loadLorryBills(route.id); setLoadMsg(res.message); }}>
-                    <PackagePlus className="mr-1.5 h-4 w-4" /> Load onto lorry
+                  <Button className="flex-1 whitespace-nowrap sm:flex-none" disabled={!vehicle || blocked || vehicle.status === "In Maintenance"} onClick={async () => { const res = await loadLorryBills(route.id); setLoadMsg(res.message); }}>
+                    <PackagePlus className="mr-1.5 h-4 w-4" /> Load Trip {tripNo}
                   </Button>
                 </div>
               </div>
@@ -162,7 +175,7 @@ export function TripsView() {
           </CardContent>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
           {state.vehicles.map((v) => {
             const trip = openTripByVehicle.get(v.id) ?? null;
             const stockLines = new Map<string, { loaded: number; left: number }>();
@@ -178,15 +191,15 @@ export function TripsView() {
               : trips
                   .filter((t) => t.vehicleId === v.id && t.status === "Settled")
                   .sort((x, y) => (y.settledAt ?? y.tripDate).localeCompare(x.settledAt ?? x.tripDate))[0] ?? null;
-            const totalLoadedCs = Array.from(stockLines.entries()).reduce((a, [pid, b]) => a + b.loaded / Math.max(1, productById.get(pid)?.bottlesPerCase ?? 1), 0);
-            const totalLeftCs = Array.from(stockLines.entries()).reduce((a, [pid, b]) => a + b.left / Math.max(1, productById.get(pid)?.bottlesPerCase ?? 1), 0);
+            const totalLoaded = splitLabel(splitCases(Array.from(stockLines.entries()).map(([pid, b]) => ({ bottles: b.loaded, bottlesPerCase: productById.get(pid)?.bottlesPerCase }))));
+            const totalLeft = splitLabel(splitCases(Array.from(stockLines.entries()).map(([pid, b]) => ({ bottles: b.left, bottlesPerCase: productById.get(pid)?.bottlesPerCase }))));
             const lastLeft = new Map<string, number>();
             for (const r of last?.stock ?? []) {
               const b = Math.max(0, r.countedGoodBottles);
               if (b > 0) lastLeft.set(r.productId, (lastLeft.get(r.productId) ?? 0) + b);
             }
             return (
-              <Card key={v.id} className={`flex h-full flex-col ${trip ? "border-emerald-300" : ""}`}>
+              <Card key={v.id} className={`flex flex-col ${trip ? "border-emerald-300" : ""}`}>
                 <CardContent className="flex flex-1 flex-col gap-3 p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div className="flex items-center gap-2.5">
@@ -201,16 +214,25 @@ export function TripsView() {
                       </div>
                     </div>
                     <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${trip ? "bg-emerald-100 text-emerald-800" : v.status === "In Maintenance" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>
-                      {trip ? "On the road" : v.status === "In Maintenance" ? "Maintenance" : "In yard"}
+                      {trip ? (trip.loads?.length ? `Trip ${trip.loads.length} · On the road` : "Not loaded") : v.status === "In Maintenance" ? "Maintenance" : "In yard"}
                     </span>
                   </div>
 
                   {trip && (
                     <div className="space-y-3">
                       <div className="grid grid-cols-2 gap-2">
-                        <MiniStat label="Loaded" value={`${totalLoadedCs.toFixed(1)} cs`} />
-                        <MiniStat label="Left on lorry" value={`${totalLeftCs.toFixed(1)} cs`} />
+                        <MiniStat label="Loaded" value={totalLoaded} />
+                        <MiniStat label="Left on lorry" value={totalLeft} />
                       </div>
+                      {(trip.loads?.length ?? 0) > 0 && (
+                        <h3 className="text-xs font-semibold text-slate-700">
+                          {trip.tripDate === todayStr ? "Trips today" : `Trips on ${formatDate(trip.tripDate)}`}
+                        </h3>
+                      )}
+                      <div className="table-scroll max-h-52 overflow-y-auto" tabIndex={0} role="region" aria-label="Trips">
+                        <TripLoadsList trip={trip} onCancel={isAdmin && trip.status === "On Route" ? (load) => setCancelFor({ trip, load }) : undefined} />
+                      </div>
+                      <h3 className="text-xs font-semibold text-slate-700">All trips total</h3>
                       <StockTable
                         head={["Product", "Loaded", "Left"]}
                         rows={Array.from(stockLines.entries()).map(([pid, b]) => ({
@@ -247,20 +269,25 @@ export function TripsView() {
 
                   {(canWrite || canSettle) && (
                     <div className="mt-auto grid grid-cols-2 gap-2 pt-1">
-                      {canWrite && !trip && (
+                      {mustEndFirst(trip, todayStr) && (
+                        <p className="col-span-2 text-xs font-medium text-amber-700">
+                          {formatDate(trip!.tripDate)} is still open. End that day before loading this lorry again.
+                        </p>
+                      )}
+                      {canWrite && trip?.status !== "Returned" && (
                         <Button
-                          className="col-span-2 w-full min-w-0 whitespace-nowrap"
-                          variant="default"
-                          disabled={v.status === "In Maintenance"}
+                          className={`w-full min-w-0 whitespace-nowrap ${trip && canSettle ? "" : "col-span-2"}`}
+                          variant={trip ? "outline" : "default"}
+                          disabled={v.status === "In Maintenance" || mustEndFirst(trip, todayStr)}
                           onClick={() => setLoadFor(v)}
                         >
-                          <PackagePlus className="mr-1.5 h-4 w-4 shrink-0" /> <span className="truncate">Load Stock</span>
+                          <PackagePlus className="mr-1.5 h-4 w-4 shrink-0" /> <span className="truncate">Load Trip {nextLoadNumber(trip)}</span>
                         </Button>
                       )}
                       {trip && canSettle && (
                         <Button
                           variant="emerald"
-                          className="col-span-2 w-full min-w-0 whitespace-nowrap"
+                          className={`w-full min-w-0 whitespace-nowrap ${canWrite && trip.status !== "Returned" ? "" : "col-span-2"}`}
                           onClick={() => setEndTrip(trip)}
                         >
                           <Undo2 className="mr-1.5 h-4 w-4 shrink-0" /> <span className="truncate">End Day</span>
@@ -286,6 +313,20 @@ export function TripsView() {
         </Card>
       </div>
 
+      {(() => {
+        const g = waiting.find((w) => w.route.id === cancelRoute);
+        return g ? (
+          <CancelRequestsModal
+            requests={g.requests}
+            title={`Waiting requests · ${g.vehicle?.registrationNumber ?? g.route.name}`}
+            onClose={() => setCancelRoute(null)}
+            onDone={setLoadMsg}
+          />
+        ) : null;
+      })()}
+      {cancelFor && (
+        <CancelLoadModal trip={cancelFor.trip} load={cancelFor.load} onClose={() => setCancelFor(null)} onDone={setLoadMsg} />
+      )}
       <LoadStockModal vehicle={loadFor} trip={loadFor ? openTripByVehicle.get(loadFor.id) ?? null : null} onClose={() => setLoadFor(null)} />
       <EndDayModal trip={endTrip ? trips.find((t) => t.id === endTrip.id) ?? endTrip : null} onClose={() => setEndTrip(null)} onSettled={(id) => setSummaryId(id)} />
       <TripSummaryModal trip={trips.find((t) => t.id === summaryId && t.status === "Settled") ?? null} onClose={() => setSummaryId(null)} />
@@ -321,7 +362,9 @@ function VehicleProfit({ trips, vehicles, today }: { trips: RouteTrip[]; vehicle
       const fuel = sum((t) => t.summary.expenseBreakdown?.["Fuel"] ?? 0);
       return {
         v,
-        trips: ts.length,
+        days: ts.length,
+        // A lorry can go out several times in one day.
+        trips: sum((t) => t.loads?.length ?? 0),
         sales: sum((t) => t.summary.netSales),
         cogs: sum((t) => t.summary.cogs),
         fuel,
@@ -330,7 +373,7 @@ function VehicleProfit({ trips, vehicles, today }: { trips: RouteTrip[]; vehicle
         profit: sum((t) => t.summary.netProfit),
       };
     })
-    .filter((r) => r.trips > 0);
+    .filter((r) => r.days > 0);
   const total = rows.reduce(
     (a, r) => ({ sales: a.sales + r.sales, cogs: a.cogs + r.cogs, fuel: a.fuel + r.fuel, other: a.other + r.other, loss: a.loss + r.loss, profit: a.profit + r.profit }),
     { sales: 0, cogs: 0, fuel: 0, other: 0, loss: 0, profit: 0 }
@@ -415,6 +458,11 @@ function MiniStat({ label, value, tone }: { label: string; value: string; tone?:
   );
 }
 
+/** A loaded day from an earlier date must be ended before the lorry's next load. */
+function mustEndFirst(trip: RouteTrip | null | undefined, today: string): boolean {
+  return !!trip && !!today && (trip.loads?.length ?? 0) > 0 && trip.tripDate !== today;
+}
+
 function productLabel(p?: { name: string; variant?: string }): string {
   if (!p) return "Product";
   return p.variant ? `${p.name} ${p.variant}` : p.name;
@@ -423,19 +471,24 @@ function productLabel(p?: { name: string; variant?: string }): string {
 function StockTable({ head, rows, empty }: { head: string[]; rows: { key: string; name: string; cells: string[] }[]; empty: string }) {
   const cols = head.length === 3 ? "grid-cols-[1.6fr_1fr_1fr]" : "grid-cols-[1.6fr_1fr]";
   return (
-    <div className="overflow-hidden rounded-xl border border-slate-200 text-xs">
-      <div className={`grid ${cols} gap-2 bg-slate-50 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-slate-500`}>
+    <div
+      className="table-scroll max-h-60 overflow-y-auto rounded-xl border border-slate-200 text-sm"
+      tabIndex={0}
+      role="region"
+      aria-label={`${head[0]} list`}
+    >
+      <div className={`sticky top-0 z-10 grid ${cols} gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wide text-slate-500`}>
         {head.map((h, i) => (
-          <span key={h} className={i > 0 ? "text-right" : ""}>{h}</span>
+          <span key={h} className={i > 0 ? "text-right" : ""}>{i === 0 && rows.length > 0 ? `${h} (${rows.length})` : h}</span>
         ))}
       </div>
       {rows.length === 0 ? (
-        <p className="px-3 py-3 text-center text-slate-400">{empty}</p>
+        <p className="px-3 py-6 text-center text-slate-400">{empty}</p>
       ) : (
         <div className="divide-y divide-slate-100">
           {rows.map((r) => (
-            <div key={r.key} className={`grid ${cols} gap-2 px-3 py-2 tabular-nums`}>
-              <span className="truncate font-medium text-slate-800">{r.name}</span>
+            <div key={r.key} className={`grid ${cols} items-center gap-2 px-3 py-3 tabular-nums hover:bg-slate-50`}>
+              <span className="min-w-0 break-words font-medium text-slate-800">{r.name}</span>
               {r.cells.map((c, i) => (
                 <span key={i} className="text-right font-semibold text-slate-900">{c}</span>
               ))}

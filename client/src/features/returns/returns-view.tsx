@@ -3,6 +3,7 @@
 import * as React from "react";
 import { AlertCircle, CheckCircle2, Plus, RotateCcw } from "lucide-react";
 import { useErp } from "@/store/erp-store";
+import { givenInExchange, returnType } from "@/lib/van-sales-helpers";
 import type { PackagingUnit, ReturnRecord } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
 import { Card, CardContent } from "@/components/ui/card";
@@ -136,9 +137,11 @@ export function ReturnsView() {
           r.kind === "Customer Return"
             ? state.customers.find((c) => c.id === r.partyId)?.name
             : state.suppliers.find((s) => s.id === r.partyId)?.name;
+        // Value-only lorry returns belong to the lorry; older ones carry the walk-in customer.
+        const shop = state.customers.some((c) => c.id === r.partyId && c.code !== "CUS-WALKIN");
         return (
           <div>
-            <p className="font-medium text-slate-800">{name ?? r.partyId}</p>
+            <p className="font-medium text-slate-800">{r.productId || shop ? name ?? r.partyId : "Lorry return"}</p>
             <p className="font-mono text-[11px] text-slate-400">
               Ref: {r.referenceNumber} · {formatDate(r.date)}
             </p>
@@ -153,14 +156,13 @@ export function ReturnsView() {
         const prod = state.products.find((p) => p.id === r.productId);
         return (
           <div>
-            <p className="font-medium text-slate-800">{prod?.name}</p>
+            <p className="font-medium text-slate-800">{r.productId ? prod?.name : "Return value"}</p>
             <p className="text-[11px] text-slate-500">
-              {r.quantity} {r.unit}(s)
-              {r.reason ? ` · ${r.reason}` : ""}
+              {[r.productId ? `${r.quantity} ${r.unit}(s)` : "", r.reason ?? ""].filter(Boolean).join(" · ")}
             </p>
             {(r.replacementBottles ?? 0) > 0 && (
               <p className="text-[11px] font-semibold text-emerald-700">
-                Exchanged: {r.replacementBottles} ea replaced free
+                Exchanged for {givenInExchange(r).map((x) => `${x.bottles} ea ${state.products.find((p) => p.id === x.productId)?.name ?? "Product"}`).join(", ")}
                 {(r.priceDifference ?? 0) > 0 ? ` · price diff ${formatCurrency(r.priceDifference ?? 0)}` : ""}
               </p>
             )}
@@ -179,7 +181,7 @@ export function ReturnsView() {
     {
       key: "condition",
       header: "Condition",
-      cell: (r) => <StatusBadge status={r.condition} />,
+      cell: (r) => <StatusBadge status={r.productId ? r.condition : returnType(r)} />,
     },
     {
       key: "credit",
@@ -187,7 +189,7 @@ export function ReturnsView() {
       align: "right",
       cell: (r) => (
         <span className="font-semibold tabular-nums">
-          {formatCurrency(r.creditAmount)}
+          {formatCurrency(r.productId ? r.creditAmount : r.creditAmount || (r.refundAmount ?? 0))}
         </span>
       ),
     },

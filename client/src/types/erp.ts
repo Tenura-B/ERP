@@ -425,11 +425,12 @@ export interface ReturnRecord {
   partyId: string;
   referenceNumber: string;
   date: string;
-  productId: string;
+  /** Null = lorry return recorded by value only. */
+  productId: string | null;
   batchId?: string;
   unit: PackagingUnit;
   quantity: number;
-  condition: "Good" | "Sellable" | "Damaged" | "Expired" | "Opened";
+  condition: "Good" | "Sellable" | "Damaged" | "Expired" | "Opened" | "Not Recorded";
   tripId?: string | null;
   reason?: string | null;
   restockable?: boolean;
@@ -443,6 +444,8 @@ export interface ReturnRecord {
   refundAmount?: number;
   /** Free replacement bottles handed to the shop (lorry exchange). */
   replacementBottles?: number;
+  /** What was given in the exchange; empty on older records (same product). */
+  replacementItems?: { productId: string; bottles: number }[] | null;
   priceDifference?: number;
   /** How the shop settled the price difference on an exchange. */
   priceDiffPaid?: "Cash" | "Credit" | null;
@@ -594,8 +597,12 @@ export interface VanStockItem {
 export interface RouteTripSummary {
   salesCount: number;
   sales: number;
+  /** How the sales were paid: cash + credit + cheque + other = sales. */
   cashSales: number;
   creditSales: number;
+  chequeSales: number;
+  /** Bank transfer or card. */
+  otherSales: number;
   returns: number;
   cashRefunds: number;
   netSales: number;
@@ -638,6 +645,15 @@ export interface TripDaySheet {
   approvedBy?: string | null;
 }
 
+/** One run of the lorry within a day: Trip 1, Trip 2, ... Locked once loaded. */
+export interface RouteTripLoad {
+  id: string;
+  loadNumber: number;
+  loadedAt: string;
+  loadedBy: string;
+  items: { productId: string; bottles: number }[];
+}
+
 export interface RouteTrip {
   id: string;
   tripNumber: string;
@@ -665,6 +681,8 @@ export interface RouteTrip {
   createdBy: string;
   reps: { userId: string; userName: string }[];
   stock: VanStockItem[];
+  /** Today's runs of this lorry, oldest first (cancelled loads are left out). */
+  loads?: RouteTripLoad[];
   orderIds: string[];
   summary: RouteTripSummary;
 }

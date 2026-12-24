@@ -611,7 +611,8 @@ model ReturnRecord {
   partyId         String
   referenceNumber String
   date            String
-  productId       String
+  /// Null = lorry return recorded by value only (no product, quantity 0).
+  productId       String?
   batchId         String?
   unit            String
   quantity        Int
@@ -624,6 +625,9 @@ model ReturnRecord {
   creditNoteId    String?
   /// Free replacement bottles handed to the shop (van exchange).
   replacementBottles Int          @default(0)
+  /// Exchange: what the shop was given, [{ productId, bottles }]. Null on older rows = same product.
+  /// When several products come back together, the whole exchange is kept on the first record.
+  replacementItems Json?
   /// Extra the shop owes because the price rose since the original sale.
   priceDifference Decimal         @default(0) @db.Decimal(14, 2)
   /// How the shop settled the price difference: Cash (on the spot) or Credit (billed).
@@ -631,7 +635,7 @@ model ReturnRecord {
   tripId          String?
   notes           String?         @db.Text
   createdAt       DateTime        @default(now())
-  product         Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  product         Product?        @relation(fields: [productId], references: [id], onDelete: Restrict)
   batch           InventoryBatch? @relation(fields: [batchId], references: [id], onDelete: SetNull)
   trip            RouteTrip?      @relation(fields: [tripId], references: [id], onDelete: SetNull)
 
@@ -686,6 +690,7 @@ model RouteTrip {
   driver       Driver          @relation(fields: [driverId], references: [id], onDelete: Restrict)
   reps         RouteTripRep[]
   stock        VanStockItem[]
+  loads        RouteTripLoad[]
   orders       SalesOrder[]
   returns      ReturnRecord[]
   expenses     ExpenseRecord[]
@@ -703,6 +708,36 @@ model RouteTripRep {
 
   @@unique([tripId, userId])
   @@index([userId])
+}
+
+/// One run of the lorry within a day (Trip 1, Trip 2, ...). Locked once loaded: it can only be cancelled.
+model RouteTripLoad {
+  id          String              @id @default(cuid())
+  tripId      String
+  /// 1 = Trip 1, 2 = Trip 2. A cancelled load gives its number back.
+  loadNumber  Int
+  loadedAt    String
+  loadedBy    String
+  /// POS load requests (order ids) fulfilled by this load; cancelling puts them back to waiting.
+  requestIds  Json?
+  cancelledAt String?
+  cancelledBy String?
+  createdAt   DateTime            @default(now())
+  trip        RouteTrip           @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  items       RouteTripLoadItem[]
+
+  @@index([tripId, loadNumber])
+}
+
+model RouteTripLoadItem {
+  id        String        @id @default(cuid())
+  loadId    String
+  productId String
+  batchId   String
+  bottles   Int
+  load      RouteTripLoad @relation(fields: [loadId], references: [id], onDelete: Cascade)
+
+  @@index([loadId])
 }
 
 /// Stock on a lorry for one trip, per product batch (all quantities in bottles).

@@ -19,6 +19,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { useErp } from "@/store/erp-store";
+import { isListedOrder, orderCustomerLabel } from "@/lib/order-status";
 import type { SalesInvoice, SalesOrder } from "@/types/erp";
 import { KpiCard } from "@/components/ui/kpi-card";
 import { computeVehiclePerformance } from "@/lib/van-sales-helpers";
@@ -104,7 +105,8 @@ export function DashboardView() {
       0
     );
 
-    const pendingOrdersCount = state.orders.filter((o) =>
+    const listedOrders = state.orders.filter(isListedOrder);
+    const pendingOrdersCount = listedOrders.filter((o) =>
       [
         "Draft",
         "Pending Approval",
@@ -113,14 +115,14 @@ export function DashboardView() {
       ].includes(o.status)
     ).length;
 
-    const processingOrdersCount = state.orders.filter((o) =>
+    const processingOrdersCount = listedOrders.filter((o) =>
       [
         "Confirmed",
         "Partially Delivered",
       ].includes(o.status)
     ).length;
 
-    const completedOrdersCount = state.orders.filter((o) =>
+    const completedOrdersCount = listedOrders.filter((o) =>
       ["Dispatched", "Delivered", "Completed"].includes(o.status)
     ).length;
 
@@ -336,6 +338,7 @@ export function DashboardView() {
   const filteredRecentOrders = React.useMemo(() => {
     const q = recentSearch.trim().toLowerCase();
     return state.orders.filter((o) => {
+      if (!isListedOrder(o)) return false;
       if (recentStatus !== "All" && o.status !== recentStatus) return false;
       if (!q) return true;
       const cust = state.customers.find((c) => c.id === o.customerId);
@@ -379,8 +382,7 @@ export function DashboardView() {
     {
       key: "cust",
       header: "Customer",
-      cell: (o) =>
-        state.customers.find((c) => c.id === o.customerId)?.name ?? o.customerId,
+      cell: (o) => orderCustomerLabel(o, state.customers.find((c) => c.id === o.customerId)),
     },
     {
       key: "date",

@@ -291,11 +291,8 @@ interface ErpContextValue {
     tripId: string,
     items: { productId: string; unit: string; quantity: number }[]
   ) => Promise<ActionResult>;
-  /** Take stock off an open trip's lorry back to the warehouse. */
-  unloadTrip: (
-    tripId: string,
-    items: { productId: string; unit: string; quantity: number }[]
-  ) => Promise<ActionResult>;
+  /** Admin: cancel the lorry's latest load; the stock goes back to the warehouse. */
+  cancelLoad: (tripId: string, loadId: string) => Promise<ActionResult>;
   tripAction: (
     tripId: string,
     action: "depart" | "return" | "cancel",
@@ -319,24 +316,13 @@ interface ErpContextValue {
       }[];
     }
   ) => Promise<ActionResult>;
+  /** Lorry return by value: no products, only what the returned goods are worth. */
   vanReturn: (
     tripId: string,
-    input: {
-      customerId?: string;
-      productId: string;
-      unit: string;
-      quantity: number;
-      /** Extra loose bottles on top of whole cases (unit = Case). */
-      looseBottles?: number;
-      condition: "Good" | "Damaged" | "Expired";
-      settlement: "Credit Account" | "Cash Refund" | "Free Replacement";
-      originalUnitPrice?: number;
-      priceDiffPaid?: "Cash" | "Credit";
-      batchId?: string;
-      invoiceNumber?: string;
-      reason?: string;
-    }
+    input: { amount: number; settlement: "Cash Refund" | "Credit Account"; type: "Expired" | "Damaged" | "Other"; customerId?: string; note?: string }
   ) => Promise<ActionResult>;
+  /** Only while the lorry's day is open. */
+  cancelTripEntry: (tripId: string, kind: "return" | "expense", entryId: string) => Promise<ActionResult>;
   addTripExpense: (
     tripId: string,
     input: {
@@ -948,8 +934,8 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
   const loadTrip: ErpContextValue["loadTrip"] = (tripId, items) =>
     runMutation("post", `/route-trips/${tripId}/load`, { items }, "Stock issued");
 
-  const unloadTrip: ErpContextValue["unloadTrip"] = (tripId, items) =>
-    runMutation("post", `/route-trips/${tripId}/unload`, { items }, "Stock returned to warehouse");
+  const cancelLoad: ErpContextValue["cancelLoad"] = (tripId, loadId) =>
+    runMutation("post", `/route-trips/${tripId}/loads/${loadId}/cancel`, {}, "Load cancelled");
 
   const tripAction: ErpContextValue["tripAction"] = (tripId, action, body) =>
     runMutation("post", `/route-trips/${tripId}/${action}`, body ?? {}, "Trip updated");
@@ -958,7 +944,10 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
     runMutation("post", `/route-trips/${tripId}/sales`, input, "Sale completed");
 
   const vanReturn: ErpContextValue["vanReturn"] = (tripId, input) =>
-    runMutation("post", `/route-trips/${tripId}/returns`, input, "Return recorded");
+    runMutation("post", `/route-trips/${tripId}/return-values`, input, "Return recorded");
+
+  const cancelTripEntry: ErpContextValue["cancelTripEntry"] = (tripId, kind, entryId) =>
+    runMutation("delete", `/route-trips/${tripId}/${kind === "return" ? "return-values" : "expenses"}/${entryId}`, undefined, "Cancelled");
 
   const addTripExpense: ErpContextValue["addTripExpense"] = (tripId, input) =>
     runMutation("post", `/route-trips/${tripId}/expenses`, input, "Expense recorded");
@@ -1213,11 +1202,12 @@ export function ErpProvider({ children }: { children: React.ReactNode }) {
         createRep,
         loadLorryBills,
         loadTrip,
-        unloadTrip,
+        cancelLoad,
         tripAction,
         vanSale,
         vanReturn,
         addTripExpense,
+        cancelTripEntry,
         settleTrip,
         saveRoutePlan,
         deleteRoutePlan,

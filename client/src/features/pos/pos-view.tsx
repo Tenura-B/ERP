@@ -19,6 +19,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { useErp } from "@/store/erp-store";
+import { productName } from "@/features/route-trips/trip-modals";
 import type { PaymentMethod, Product, SalesOrder } from "@/types/erp";
 import { PageHeader, Tabs } from "@/components/ui/page-header";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -157,7 +158,7 @@ export function PosView() {
       if (brandFilter !== "All" && p.brand !== brandFilter) return false;
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
+        productName(p).toLowerCase().includes(q) ||
         p.sku.toLowerCase().includes(q) ||
         p.brand.toLowerCase().includes(q)
       );
@@ -242,7 +243,7 @@ export function PosView() {
     const usedBottles = getCartBottlesForProduct(prod.id);
     if (usedBottles + deltaBottles > stock.availableBottles) {
       setFormError(
-        `Insufficient available stock for ${prod.name}. Only ${stock.availableBottles} bottle(s) available.`
+        `Insufficient available stock for ${productName(prod)}. Only ${stock.availableBottles} bottle(s) available.`
       );
       return;
     }
@@ -287,7 +288,7 @@ export function PosView() {
         const stock = getProductStock(prod.id);
         if (getCartBottlesForProduct(prod.id, nextCart) > stock.availableBottles) {
           setFormError(
-            `Cannot exceed available sellable stock (${stock.availableBottles} ea) for ${prod.name}.`
+            `Cannot exceed available sellable stock (${stock.availableBottles} ea) for ${productName(prod)}.`
           );
           return prev;
         }
@@ -480,7 +481,7 @@ export function PosView() {
     }
 
     const invoiceItems = cartSummary.detailed.flatMap((d) => {
-      const prodName = d.prod?.name ?? d.productId;
+      const prodName = d.prod ? productName(d.prod) : d.productId;
       const base = {
         description: prodName,
         sku: d.prod?.sku,
@@ -935,7 +936,7 @@ export function PosView() {
             const amt =
               it.quantity * it.unitPrice * (1 - (it.discountPct ?? 0) / 100);
             return {
-              description: prod?.name ?? it.productId,
+              description: prod ? productName(prod) : it.productId,
               sku: prod?.sku,
               quantityLabel: `${it.quantity} ${it.unit}${it.quantity === 1 ? "" : "s"}`,
               unitPrice: it.unitPrice,
@@ -1115,7 +1116,7 @@ export function PosView() {
                     >
                       <div className="min-w-0">
                         <p className="truncate font-semibold text-slate-900">
-                          {prod?.name ?? it.productId}
+                          {prod ? productName(prod) : it.productId}
                         </p>
                         <p className="text-[11px] text-slate-500 tabular-nums">
                           {it.quantity} {it.unit}
@@ -1336,8 +1337,8 @@ export function PosView() {
                                   className="h-2.5 w-2.5 shrink-0 rounded-full"
                                   style={{ backgroundColor: prod.brandColor }}
                                 />
-                                <p className="font-semibold text-xs text-slate-900 truncate">
-                                  {prod.name}
+                                <p className="font-semibold text-xs text-slate-900 break-words">
+                                  {productName(prod)}
                                 </p>
                               </div>
                               <p className="mt-0.5 font-mono text-[10px] text-slate-400">
@@ -1553,7 +1554,7 @@ export function PosView() {
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="font-semibold text-slate-900 truncate">
-                              {line.prod?.name ?? line.productId}
+                              {line.prod ? productName(line.prod) : line.productId}
                             </p>
                             <p className="text-[11px] text-slate-500 tabular-nums">
                               {line.unit} · {formatCurrency(line.unitPrice)} each
@@ -2010,9 +2011,9 @@ export function PosView() {
                                 (x) => x.id === i.productId
                               );
                               if (i.unitPrice === 0 && i.unit === "Bottle") {
-                                return `${i.quantity} free ea ${p?.name ?? ""}`;
+                                return `${i.quantity} free ea ${p ? productName(p) : ""}`;
                               }
-                              return `${i.quantity} ${i.unit} ${p?.name ?? ""}`;
+                              return `${i.quantity} ${i.unit} ${p ? productName(p) : ""}`;
                             })
                             .join(", ")}
                         </p>
